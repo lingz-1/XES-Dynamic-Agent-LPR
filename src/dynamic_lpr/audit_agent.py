@@ -9,8 +9,7 @@ from .metadata import load_metadata
 from .history import Interaction
 from .schema import Goal, Kind
 from .kt_bridge import load_qdkt, initialize, snapshot
-from .graph_agent import construct
-from .agent_rollout import seed_graph
+from .staged_graph import construct_staged
 from .api_config import api_policy
 
 def main():
@@ -38,12 +37,6 @@ def main():
     if index.nodes[a.target].kind!=Kind.COMPETENCY or a.students<1:
         p.error("competency target and positive student count required")
     policy=api_policy()
-    def live(ctx):
-        start=time.perf_counter()
-        print(ctx["phase"],"round",ctx["round"],"requesting API...",flush=True)
-        command=policy(ctx)
-        print(ctx["phase"],"round",ctx["round"],[c["op"] for c in command.get("commands",[command])],f"{time.perf_counter()-start:.2f}s",flush=True)
-        return command
     a.out.mkdir(parents=True,exist_ok=True)
     def save(name,graph,trace):
         from dataclasses import asdict
@@ -51,7 +44,7 @@ def main():
                  "edges":[asdict(e) for e in graph.edges],"evidence":[asdict(o) for o in graph.evidence],"trace":trace}
         (a.out/name).write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding="utf-8")
     goal=Goal((a.target,),10)
-    graph,trace=construct(index,goal,live,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
+    graph,trace=construct_staged(index,goal,policy,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
     save("goal.json",graph,trace)
     adapter=load_qdkt(a.lpr_root,a.kt_root,a.device)
     from src.environment.task_loader import load_tasks
@@ -65,8 +58,8 @@ def main():
                      for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
         if not any(supporting.intersection(o.kcs) for o in prefix): continue
         _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
-        learner,trace=construct(index,goal,live,prefix,len(prefix),state,a.max_nodes,a.max_calls,
-                                phase="learner",seed=seed_graph(graph,goal),metadata=metadata)
+        learner,trace=construct_staged(index,goal,policy,prefix,len(prefix),state,metadata=metadata,
+                                phase="learner",base=graph,max_nodes=a.max_nodes,max_calls=a.max_calls)
         seen.add(t.student_id)
         save(f"learner_{len(seen)}.json",learner,trace)
         if len(seen)>=a.students: break
