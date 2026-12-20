@@ -7,6 +7,7 @@ experimental; discovery model reviews are not independent educational evidence.
 """
 import argparse
 import json
+import random
 from pathlib import Path
 from .experiment import (Workspace, run as discover, merge_local_graphs,
                          build_task_resource_plan, partition_focus_targets, load)
@@ -17,15 +18,19 @@ from ..api_config import api_policy
 
 
 def regenerate(graph, mapping, items, state, original, policy,
-               max_calls=12, max_questions=30, max_focus_kcs=6):
+               max_calls=12, max_questions=30, max_focus_kcs=6,
+               focus_threshold=0.7, excluded_questions=()):
     # Local focus may change, but the locked evaluation targets do not.
-    active=[k for k in original if k in state and state[k]<0.5]
+    active=[k for k in original if k in state and state[k]<focus_threshold]
     if not active:
         return None,{"reason":"all_original_targets_above_threshold"}
     groups,_=partition_focus_targets(graph,active,max_focus_kcs,1)
     if not groups:
         return None,{"reason":"no_focus_group"}
     ws=Workspace(graph,mapping,items,groups[0],max_questions)
+    # Exclude practiced questions from evidence search, not merely from final selection.
+    ws.seen.update(map(str,excluded_questions))
+    ws.listed.update(map(str,excluded_questions))
     result=discover(ws,policy,max_calls)
     merged=merge_local_graphs([result],active)
     if not merged["tasks"]:
@@ -41,7 +46,13 @@ def regenerate(graph, mapping, items, state, original, policy,
 
 def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             budget=10,replan_every=2,max_regenerations=2,max_calls=12,
-            max_questions=30,max_focus_kcs=6):
+            max_questions=30,max_focus_kcs=6,focus_threshold=0.7,
+            feedback_rule="threshold",seed=42):
+    if feedback_rule not in ("threshold","bernoulli"):
+        raise ValueError("Unknown feedback rule")
+    if not 0.5<=focus_threshold<=1.0:
+        raise ValueError("focus_threshold must be in [0.5,1.0]")
+    rng=random.Random(seed)
     if budget<1 or replan_every<1 or max_regenerations<0:
         raise ValueError("Invalid budgets")
     if str(task.task_id)!=str(report["task_id"]):
@@ -60,11 +71,14 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     epoch_actions=[]
     epoch_feedback=[]
     generations=0
+    attempted=0
     for step in range(budget):
-        if step and step%replan_every==0 and generations<max_regenerations:
+        if step and step%replan_every==0 and attempted<max_regenerations:
             _,now=snapshot(adapter,state)
+            attempted+=1
             updated,event=regenerate(kc_graph,mapping,items,now,targets,policy,
-                                      max_calls,max_questions,max_focus_kcs)
+                                      max_calls,max_questions,max_focus_kcs,
+                                      focus_threshold,used)
             event["after_step"]=step
             if updated is not None:
                 current=updated
@@ -92,7 +106,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             raise ValueError("Repeated action "+q)
         p,_=snapshot(adapter,state)
         prob=float(p[0,adapter.mapping[q]])
-        response=int(prob>=0.5)
+        response=int(prob>=0.5) if feedback_rule=="threshold" else int(rng.random()<prob)
         state=adapter.advance(state,q,response)
         _,after=snapshot(adapter,state)
         used.add(q)
@@ -109,9 +123,13 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             "task_id":str(task.task_id),"evaluation_targets":targets,
             "initial_ep":ep(initial),"final_ep":ep(final),
             "delta_ep":ep(final)-ep(initial),"steps_executed":len(history),
+            "feedback_rule":feedback_rule,"seed":seed,
+            "focus_threshold":focus_threshold,"attempted_regenerations":attempted,
+            "initial_target_mean_probability":sum(initial[k] for k in targets)/len(targets),
+            "final_target_mean_probability":sum(final[k] for k in targets)/len(targets),
             "history":history,"regeneration_events":events,
             "accepted_regenerations":generations,
-            "limitations":["Deterministic simulated responses; not observed learning.",
+            "limitations":["Simulated responses, not observed learning.",
                            "Agent regenerations use text-only question evidence.",
                            "No independent cognitive task validation.",
                            "Candidate pools vary after regeneration; compare compute and coverage separately."]}
@@ -128,6 +146,9 @@ def main():
     p.add_argument("--max-calls",type=int,default=12)
     p.add_argument("--max-questions",type=int,default=30)
     p.add_argument("--max-focus-kcs",type=int,default=6)
+    p.add_argument("--focus-threshold",type=float,default=0.7)
+    p.add_argument("--feedback-rule",choices=("threshold","bernoulli"),default="threshold")
+    p.add_argument("--seed",type=int,default=42)
     p.add_argument("--out",type=Path)
     a=p.parse_args()
     report=json.loads(a.report.read_text(encoding="utf-8"))
@@ -148,7 +169,8 @@ def main():
         raise ValueError("Expected exactly one locked task")
     result=rollout(report,adapter,matches[0],graph,mapping,items,api_policy(),
                    a.budget,a.replan_every,a.max_regenerations,a.max_calls,
-                   a.max_questions,a.max_focus_kcs)
+                   a.max_questions,a.max_focus_kcs,a.focus_threshold,
+                   a.feedback_rule,a.seed)
     out=a.out or a.report.with_name(a.report.stem+"_regenerated_rollout.json")
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
