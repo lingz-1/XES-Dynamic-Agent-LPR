@@ -2,7 +2,6 @@
 import argparse
 import json
 import random
-import os
 from pathlib import Path
 import torch
 from .adapters import load_xes_graph
@@ -13,7 +12,7 @@ from .schema import Goal
 from .kt_bridge import load_qdkt, eligible_questions, initialize, snapshot
 from .selection import select
 from .refresh import AgentRefresh
-from .model_policy import ModelPolicy
+from .api_config import api_policy
 from .rl_env import GraphEnv
 from .train import train
 
@@ -55,7 +54,7 @@ def main():
     eligible=eligible_questions(adapter)
     policy=None
     if a.mode=="agent":
-        policy=ModelPolicy(os.environ["LPR_API_ENDPOINT"],os.environ["LPR_API_MODEL"],os.environ["LPR_API_KEY"])
+        policy=api_policy()
     def factory(t):
         if len(t.concepts)!=len(t.questions): raise ValueError("audited concepts missing")
         prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i)
