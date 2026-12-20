@@ -1,5 +1,6 @@
 """OpenAI-compatible structured policy; explicit endpoint and credentials."""
 import json
+import time
 import urllib.request
 
 class ModelPolicy:
@@ -31,10 +32,14 @@ class ModelPolicy:
         body = {"model":self.model,"messages":[{"role":"system","content":instructions},
                 {"role":"user","content":json.dumps(context,ensure_ascii=False)}],
                 "temperature":0,"response_format":{"type":"json_object"}}
-        req = urllib.request.Request(self.endpoint, data=json.dumps(body).encode(),
+        data=json.dumps(body,ensure_ascii=False).encode()
+        start=time.perf_counter()
+        req = urllib.request.Request(self.endpoint, data=data,
             headers={"Content-Type":"application/json","Authorization":"Bearer "+self.api_key})
         with urllib.request.urlopen(req, timeout=self.timeout) as response:
             payload = json.load(response)
+        self.last_usage={"request_bytes":len(data),"seconds":time.perf_counter()-start,"usage":payload.get("usage",{})}
+        print("API usage:",json.dumps(self.last_usage),flush=True)
         return json.loads(payload["choices"][0]["message"]["content"])
 
     def decide(self, context):
