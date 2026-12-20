@@ -162,6 +162,45 @@ def merge_local_graphs(reports, all_targets):
 
 
 
+def build_task_resource_plan(merged, mapping, initial_state, max_per_task=3):
+    """Evidence-only resource candidates, not predicted learning gains."""
+    normalized={str(q):{"KC:"+str(k).removeprefix("KC:") for k in ks} for q,ks in mapping.items()}
+    state=initial_state if isinstance(initial_state,dict) else {}
+    candidates=[]
+    used=set()
+    for task in merged["tasks"]:
+        task_kcs=set(task["kcs"])
+        rows=[]
+        for q in sorted(set(map(str,task["questions"]))):
+            if q in used or q not in normalized:
+                continue
+            overlap=task_kcs&normalized[q]
+            if not overlap:
+                continue
+            # Lower mastery receives greater priority; missing state is neutral.
+            gaps=[1.0-float(state[k]) for k in overlap
+                  if k in state and isinstance(state[k],(float,int)) and 0<=float(state[k])<=1]
+            score=(sum(gaps)/len(gaps)) if gaps else 0.5
+            rows.append({"question_id":q,"matched_kcs":sorted(overlap),
+                         "priority_score":round(score,6),
+                         "score_basis":"initial_KT_gap_not_learning_gain"})
+        rows.sort(key=lambda v:(-v["priority_score"],v["question_id"]))
+        selected=rows[:max_per_task]
+        used.update(row["question_id"] for row in selected)
+        candidates.append({"task_id":task["id"],"competency_id":task["competency"],
+                           "requirement":task["requirement"],"resources":selected,
+                           "status":"candidate" if selected else "no_grounded_resource"})
+    return {"method":"task_grouped_grounded_questions_with_KT_gap_priority",
+            "task_sequence_status":"unordered_no_verified_dependencies",
+            "learning_gain_estimated":False,"candidates":candidates,
+            "unique_questions":len(used),
+            "limitations":["Only construction evidence questions are eligible.",
+                           "Question relevance is based on KC mapping, not validated cognitive-task fit.",
+                           "Task order and learning effectiveness are not established."]}
+
+
+
+
 class Workspace:
     def __init__(self, graph, mapping, items, targets, budget):
         self.kcs={n["id"]:n for n in graph["nodes"]}
@@ -389,8 +428,9 @@ def main():
             report["subgraph_index"]=index
             local_reports.append(report)
         merged=merge_local_graphs(local_reports,targets)
+        resource_plan=build_task_resource_plan(merged,mapping,initial_state)
         report={"status":"merged_unvalidated" if merged["tasks"] else "incomplete",
-                "graph":merged,"subgraphs":local_reports,
+                "graph":merged,"resource_plan":resource_plan,"subgraphs":local_reports,
                 "targets":sorted(set().union(*(set(g) for g in groups))),
                 "all_unmastered_targets":sorted(set(targets)),
                 "deferred_targets":deferred,
@@ -403,6 +443,7 @@ def main():
                 "limitations":["Text-only API; image content not inspected.",
                                "Model review is not human validation.",
                                "Merged nodes are namespaced only; duplicate candidates and support cycles are audit flags, not verified equivalences or dependencies.",
+                               "Resource plan is a candidate grouping and ranking, not a validated learning path.",
                                "No learning outcome is evaluated by this construction audit."]}
         output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
