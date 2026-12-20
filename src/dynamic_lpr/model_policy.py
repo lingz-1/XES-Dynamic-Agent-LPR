@@ -1,5 +1,6 @@
 """OpenAI-compatible structured policy; explicit endpoint and credentials."""
 import json
+import os
 import time
 import urllib.request
 
@@ -32,6 +33,9 @@ class ModelPolicy:
         body = {"model":self.model,"messages":[{"role":"system","content":instructions},
                 {"role":"user","content":json.dumps(context,ensure_ascii=False)}],
                 "temperature":0,"response_format":{"type":"json_object"}}
+        if "api.deepseek.com" in self.endpoint:
+            body["thinking"]={"type":os.getenv("LPR_API_THINKING","disabled")}
+        body["max_tokens"]=int(os.getenv("LPR_API_MAX_TOKENS","4096"))
         data=json.dumps(body,ensure_ascii=False).encode()
         start=time.perf_counter()
         req = urllib.request.Request(self.endpoint, data=data,
