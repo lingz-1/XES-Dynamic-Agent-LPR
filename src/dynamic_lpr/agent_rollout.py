@@ -52,7 +52,12 @@ def rollout_agent(index, adapter, goal, history, cutoff, target_kcs,
         p, kc = snapshot(adapter, state)
         graph, trace = construct(index, goal, learner_policy, prefix, cutoff+t, kc,
             max_nodes, max_calls, phase="learner", seed=seed_graph(previous, goal),
-            metadata=metadata)
+            metadata=metadata, task_context={
+                "step": t, "remaining_budget": goal.budget-t,
+                "candidate_budget": candidate_budget,
+                "previous_decisions": [{"question": s.decision.question,
+                    "rationale": s.decision.rationale,
+                    "simulated_response": s.simulated_response} for s in steps]})
         candidates = tuple(sorted(n.id for n in graph.nodes
             if n.kind == Kind.QUESTION and n.id in eligible and any(
                 e.source == n.id and e.relation in (Relation.ASSESSES, Relation.REQUIRES)
