@@ -13,7 +13,7 @@ class ModelPolicy:
         instructions = (
             "You control an educational graph workspace. Return exactly one JSON object "
             "with op and args. Tools: neighbors(anchor,relation,offset=0,limit=30), "
-            "expand(anchor,relation,ids), prune(ids), evidence(node), finish(). "
+            "expand(anchor,relation,ids), prune(ids), describe(node), evidence(node,offset=0,limit=30), finish(). "
             "Relations: SUPPORTS, PREREQUISITE_OF, ASSESSES, REQUIRES, PARENT_OF. "
             "Use only retrieved IDs. Do not invent educational facts or infer mastery "
             "from task evidence. In goal phase do not query learner evidence. "
