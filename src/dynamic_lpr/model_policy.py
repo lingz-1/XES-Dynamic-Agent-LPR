@@ -1,5 +1,6 @@
 """OpenAI-compatible structured policy; explicit endpoint and credentials."""
 import json
+import hashlib
 import os
 import time
 import urllib.request
@@ -44,7 +45,23 @@ class ModelPolicy:
             payload = json.load(response)
         self.last_usage={"request_bytes":len(data),"seconds":time.perf_counter()-start,"usage":payload.get("usage",{})}
         print("API usage:",json.dumps(self.last_usage),flush=True)
-        return json.loads(payload["choices"][0]["message"]["content"])
+        content=payload["choices"][0]["message"].get("content")
+        if not isinstance(content,str):
+            raise ValueError("Model response content is not a string")
+        try:
+            result=json.loads(content)
+        except json.JSONDecodeError as exc:
+            # Never silently accept the first of multiple JSON objects.
+            self.last_parse_error={"type":"json_decode_error","message":exc.msg,
+                                   "position":exc.pos,"line":exc.lineno,"column":exc.colno,
+                                   "response_length":len(content),
+                                   "response_sha256":hashlib.sha256(content.encode()).hexdigest(),
+                                   "excerpt":content[max(0,exc.pos-120):exc.pos+120]}
+            raise ValueError("Invalid model JSON: "+json.dumps(self.last_parse_error,ensure_ascii=False)) from exc
+        if not isinstance(result,dict):
+            raise ValueError("Model response must be a JSON object")
+        self.last_parse_error=None
+        return result
 
     def decide(self, context):
         from .agent import Decision
