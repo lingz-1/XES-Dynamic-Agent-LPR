@@ -8,10 +8,10 @@ import json
 from pathlib import Path
 from .dynamic_replay import plan
 from ..kt_bridge import load_qdkt, initialize, snapshot
-from ..history import Interaction
+from .task_history import task_prefix
 
 
-def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="threshold"):
+def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="threshold", question_kcs=None):
     if feedback_rule!="threshold":
         raise ValueError("Only deterministic threshold feedback is implemented")
     if budget<1 or replan_every<1:
@@ -21,8 +21,7 @@ def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="thresho
     targets=list(report["evaluation_targets"])
     if not targets:
         raise ValueError("No locked evaluation targets")
-    prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i)
-                 for i,(q,ks,y) in enumerate(zip(task.questions,task.concepts,task.responses)))
+    prefix=task_prefix(task,question_kcs)
     eligible={str(q) for q in adapter.eligible}
     mapping={str(q):i for q,i in adapter.mapping.items()}
     candidates={str(item["question_id"]) for row in report["resource_plan"]["candidates"]
@@ -41,7 +40,9 @@ def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="thresho
         used=set()
         for step in range(budget):
             # Replay only the feedback that this policy actually produced.
-            proposal=plan(report,feedback,budget=step+1,replan_every=replan_every,mode=mode,\n                          fixed_prefix=tuple(h["question_id"] for h in history),\n                          allowed_questions=eligible & set(mapping))
+            proposal=plan(report,feedback,budget=step+1,replan_every=replan_every,mode=mode,
+                          fixed_prefix=tuple(h["question_id"] for h in history),
+                          allowed_questions=eligible & set(mapping))
             steps=proposal["steps"]
             if len(steps)<=step:
                 break
@@ -87,6 +88,7 @@ def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="thresho
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--report",type=Path,required=True)
+    p.add_argument("--processed",type=Path,required=True)
     p.add_argument("--kt-root",type=Path,required=True)
     p.add_argument("--lpr-root",type=Path,required=True)
     p.add_argument("--device",default="cuda")
@@ -101,7 +103,8 @@ def main():
     matches=[t for t in tasks if str(t.task_id)==str(report.get("task_id"))]
     if len(matches)!=1:
         raise ValueError("Expected exactly one matching locked LPR task")
-    result=run(report,adapter,matches[0],a.budget,a.replan_every)
+    question_kcs=json.loads((a.processed/"data/questions/question_kc.json").read_text(encoding="utf-8-sig"))
+    result=run(report,adapter,matches[0],a.budget,a.replan_every,question_kcs=question_kcs)
     out=a.out or a.report.with_name(a.report.stem+"_qdkt_rollout.json")
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
