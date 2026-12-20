@@ -12,6 +12,8 @@ class TaskController:
     eligible: set
     refresh_interval: int = 3
     mastery_threshold: float = .5
+    hysteresis: float = .05
+    min_refresh_interval: int = 2
     max_nodes: int = 200
     max_calls: int = 4
 
@@ -21,24 +23,36 @@ class TaskController:
         self.last_kt={}
         self.last_refresh=None
         self.trace=[]
+        self.bands={}
+        self.pending=set()
 
-    def update(self,history,cutoff,kt,probabilities):
+    def update(self,history,cutoff,kt,probabilities,previous_kind=None):
         anchors={k for t in self.tasks for k in t.targets}
         anchors.update(k for n in self.needs for k in n["anchors"] if k in kt)
-        crossed=sorted(k for k in anchors if k in self.last_kt and k in kt
-                       and (self.last_kt[k]>=self.mastery_threshold)!=(kt[k]>=self.mastery_threshold))
+        for k in anchors:
+            v=kt.get(k)
+            if v is None: continue
+            old=self.bands.get(k)
+            new=1 if v>=self.mastery_threshold+self.hysteresis else (-1 if v<=self.mastery_threshold-self.hysteresis else old)
+            if old is not None and new!=old: self.pending.add(k)
+            self.bands[k]=new
+        crossed=sorted(self.pending)
         reasons=[]
         if self.last_refresh is None: reasons.append("initial")
-        elif cutoff-self.last_refresh>=self.refresh_interval: reasons.append("interval")
-        if crossed: reasons.append("knowledge_threshold_crossing")
-        if self.last_refresh is not None:
-            diagnosed={q for n in self.needs if n["kind"]=="diagnosis" for q in n["candidate_questions"]}
-            if any(self.last_refresh<=o.step<cutoff and o.question in diagnosed for o in history):
-                reasons.append("diagnostic_feedback")
+        elif cutoff-self.last_refresh>=self.min_refresh_interval:
+            if cutoff-self.last_refresh>=self.refresh_interval: reasons.append("interval")
+            if crossed: reasons.append("knowledge_band_crossing")
+            if previous_kind=="diagnosis": reasons.append("diagnostic_feedback")
+        if previous_kind=="diagnosis": self.pending_diagnosis=True
+        if self.last_refresh is not None and cutoff-self.last_refresh>=self.min_refresh_interval and getattr(self,"pending_diagnosis",False) and "diagnostic_feedback" not in reasons:
+            reasons.append("diagnostic_feedback")
         if reasons:
             self.needs,raw=construct_needs(self.index,self.tasks,self.policy,history,cutoff,kt,
                                             self.eligible,self.metadata,self.max_calls,probabilities)
             self.last_refresh=cutoff
+            self.pending.clear()
+            self.pending_diagnosis=False
+            print(f'Graph refresh at {cutoff}: {reasons}',flush=True)
             self.trace.append({"cutoff":cutoff,"reasons":reasons,"crossed":crossed,"agent":raw})
         else:
             for n in self.needs:
