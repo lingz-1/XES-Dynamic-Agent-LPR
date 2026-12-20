@@ -27,7 +27,7 @@ def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="thresho
     mapping={str(q):i for q,i in adapter.mapping.items()}
     candidates={str(item["question_id"]) for row in report["resource_plan"]["candidates"]
                 for item in row["resources"]}
-    excluded=sorted(candidates-eligible | (candidates-set(mapping)))
+    excluded=sorted((candidates-eligible) | (candidates-set(mapping)))
     modes=("kc_only","static_task","dynamic_task","dynamic_no_relations")
     results={}
     for mode in modes:
@@ -41,7 +41,7 @@ def run(report, adapter, task, budget=10, replan_every=2, feedback_rule="thresho
         used=set()
         for step in range(budget):
             # Replay only the feedback that this policy actually produced.
-            proposal=plan(report,feedback,budget=step+1,replan_every=replan_every,mode=mode)
+            proposal=plan(report,feedback,budget=step+1,replan_every=replan_every,mode=mode,\n                          fixed_prefix=tuple(h["question_id"] for h in history),\n                          allowed_questions=eligible & set(mapping))
             steps=proposal["steps"]
             if len(steps)<=step:
                 break
