@@ -73,7 +73,15 @@ def compare(report, budget=8):
                 ready.append(child)
                 ready.sort()
     acyclic=len(order)==len(ids)
-    structured=round_robin(order) if acyclic else None
+    def task_blocks(order):
+        # Complete each prerequisite task block before advancing.
+        result=[]
+        for task_id in order:
+            for q in queues[task_id]:
+                if q not in result and len(result)<budget:
+                    result.append(q)
+        return result
+    structured=task_blocks(order) if acyclic else None
     def describe(seq):
         if seq is None:
             return None
