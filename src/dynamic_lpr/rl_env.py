@@ -26,7 +26,10 @@ class GraphEnv:
         self.history = list(self.initial)
         self.state = initialize(self.adapter, self.history, self.cutoff)
         self.t, self.graph = 0, None
-        return self.observe()
+        obs = self.observe()
+        self.initial_kc = dict(self.kc)
+        self.metrics = {}
+        return obs
 
     def potential(self, kc):
         if any(k not in kc for k in self.targets):
@@ -63,6 +66,8 @@ class GraphEnv:
         self.t += 1
         _, after_kc = snapshot(self.adapter,self.state)
         reward = self.potential(after_kc)-before
+        from src.evaluation.metrics import evaluate
+        self.metrics = evaluate(self.initial_kc, after_kc, self.targets)
         done = self.t == self.goal.budget
         return (None if done else self.observe()), reward, done, {
             "question":q,"simulated_response":response,"probability":probability,
