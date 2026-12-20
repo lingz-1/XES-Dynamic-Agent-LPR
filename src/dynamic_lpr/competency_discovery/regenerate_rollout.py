@@ -37,6 +37,8 @@ def regenerate(graph, mapping, items, state, original, policy,
     if not merged["tasks"]:
         return None,{"reason":"no_grounded_tasks","validation_errors":result.get("validation_errors",[])}
     resource_plan=build_task_resource_plan(merged,mapping,state)
+    if not resource_plan["unique_questions"]:
+        return None,{"reason":"no_new_usable_resources","focus":groups[0]}
     return {"graph":merged,"resource_plan":resource_plan,
             "evaluation_targets":list(original),
             "initial_target_kt":dict(state)},{"reason":"new_grounded_graph","focus":groups[0],
@@ -48,7 +50,9 @@ def regenerate(graph, mapping, items, state, original, policy,
 def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             budget=10,replan_every=2,max_regenerations=2,max_calls=12,
             max_questions=30,max_focus_kcs=6,focus_threshold=0.7,
-            feedback_rule="threshold",seed=42):
+            feedback_rule="threshold",seed=42,trigger="periodic"):
+    if trigger not in ("periodic","exhaustion","hybrid"):
+        raise ValueError("Unknown regeneration trigger")
     if feedback_rule not in ("threshold","bernoulli"):
         raise ValueError("Unknown feedback rule")
     if not 0.5<=focus_threshold<=1.0:
@@ -74,13 +78,21 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     generations=0
     attempted=0
     for step in range(budget):
-        if step and step%replan_every==0 and attempted<max_regenerations:
+        remaining={str(item["question_id"]) for row in current["resource_plan"]["candidates"]
+                   for item in row["resources"]} & (eligible-used)
+        periodic=step>0 and step%replan_every==0
+        exhausted=step>0 and not remaining
+        should_regenerate=(trigger=="periodic" and periodic or
+                           trigger=="exhaustion" and exhausted or
+                           trigger=="hybrid" and (periodic or exhausted))
+        if should_regenerate and attempted<max_regenerations:
             _,now=snapshot(adapter,state)
             attempted+=1
             updated,event=regenerate(kc_graph,mapping,items,now,targets,policy,
                                       max_calls,max_questions,max_focus_kcs,
                                       focus_threshold,used)
             event["after_step"]=step
+            event["trigger"]="exhaustion" if exhausted else "periodic"
             if updated is not None:
                 current=updated
                 epoch_actions=[]
@@ -124,7 +136,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             "task_id":str(task.task_id),"evaluation_targets":targets,
             "initial_ep":ep(initial),"final_ep":ep(final),
             "delta_ep":ep(final)-ep(initial),"steps_executed":len(history),
-            "feedback_rule":feedback_rule,"seed":seed,
+            "feedback_rule":feedback_rule,"seed":seed,"trigger":trigger,
             "focus_threshold":focus_threshold,"attempted_regenerations":attempted,
             "initial_target_mean_probability":sum(initial[k] for k in targets)/len(targets),
             "final_target_mean_probability":sum(final[k] for k in targets)/len(targets),
@@ -150,6 +162,7 @@ def main():
     p.add_argument("--focus-threshold",type=float,default=0.7)
     p.add_argument("--feedback-rule",choices=("threshold","bernoulli"),default="threshold")
     p.add_argument("--seed",type=int,default=42)
+    p.add_argument("--trigger",choices=("periodic","exhaustion","hybrid"),default="periodic")
     p.add_argument("--out",type=Path)
     a=p.parse_args()
     report=json.loads(a.report.read_text(encoding="utf-8"))
@@ -171,7 +184,7 @@ def main():
     result=rollout(report,adapter,matches[0],graph,mapping,items,api_policy(),
                    a.budget,a.replan_every,a.max_regenerations,a.max_calls,
                    a.max_questions,a.max_focus_kcs,a.focus_threshold,
-                   a.feedback_rule,a.seed)
+                   a.feedback_rule,a.seed,a.trigger)
     out=a.out or a.report.with_name(a.report.stem+"_regenerated_rollout.json")
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
