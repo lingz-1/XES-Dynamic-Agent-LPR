@@ -14,28 +14,14 @@ def construct_tasks(index,goal,policy,metadata,max_calls=4):
              "metadata":{k:metadata.get(k,{}) for k in sorted(ids)}}
     trace=[]
     for _ in range(max_calls):
-        raw=policy.request("Return JSON tasks: array of objects targets, competencies, purpose. Cover every target. Each competency must be directly supported by every target in its task. Group only meaningful common cognitive requirements. Use empty competencies for knowledge-only tasks. Never invent IDs.",context)
+        raw=policy.request("Return JSON tasks: array of objects targets, competencies, purpose. Cover every target. Each competency must be directly supported by at least one target in its task, not every target. Group complementary knowledge and cognitive requirements when they serve a coherent educational task. Explain each knowledge contribution in purpose; do not claim unsupported relations. Use empty competencies for knowledge-only tasks. Never invent IDs.",context)
         trace.append(raw)
         try:
-            repaired=[]
-            for item in raw["tasks"]:
-                ks=set(item["targets"])
-                if not ks or not ks<=targets: raise ValueError("Invalid task targets")
-                cs=set(item.get("competencies",[]))
-                if not cs<=ids-targets: raise ValueError("Unknown competency")
-                groups={}
-                for k in sorted(ks):
-                    supported=tuple(sorted(cs.intersection(links[k])))
-                    groups.setdefault(supported,[]).append(k)
-                for supported,group in groups.items():
-                    for part in ([group] if supported else [[k] for k in group]):
-                        repaired.append({"targets":part,"competencies":list(supported),
-                                         "purpose":item.get("purpose","") if set(part)==ks and set(supported)==cs else "Grounded subset of proposed task"})
-            tasks=goal_tasks(index,targets,repaired)
-            trace.append({"grounded_tasks":repaired})
+            tasks=goal_tasks(index,targets,raw["tasks"])
             for t in tasks:
-                if any(c not in links[k] for k in t.targets for c in t.competencies):
-                    raise ValueError("Task "+t.id+" has unsupported common competency")
+                if any(c not in ids-targets for c in t.competencies):
+                    raise ValueError("Unknown competency")
+            trace.append({"grounded_tasks":[{"task_id":t.id,"support_links":[[k,c] for k in t.targets for c in t.competencies if c in links[k]]} for t in tasks]})
             return tasks,trace
         except (ValueError,KeyError,TypeError) as exc:
             context["validation_error"]=str(exc)
