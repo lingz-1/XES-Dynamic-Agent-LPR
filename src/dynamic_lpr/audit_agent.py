@@ -17,6 +17,7 @@ def main():
     for name in ("processed","kt-root","lpr-root"):
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--target",help="Explicit competency ID; omit to list competencies")
+    p.add_argument("--rollout",action="store_true",help="Run sequential simulated task audit")
     p.add_argument("--task-first",action="store_true",help="Audit executable task-conditioned needs")
     p.add_argument("--locked",action="store_true",help="Use original locked KC goals")
     p.add_argument("--students",type=int,default=2)
@@ -38,6 +39,7 @@ def main():
         return
     if (not a.locked and index.nodes[a.target].kind!=Kind.COMPETENCY) or a.students<1:
         p.error("competency target and positive student count required")
+    if a.rollout and not a.task_first: p.error("--rollout requires --task-first")
     if a.task_first and not a.locked: p.error("--task-first requires --locked")
     policy=api_policy()
     a.out.mkdir(parents=True,exist_ok=True)
@@ -57,6 +59,14 @@ def main():
             prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i) for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
             prob,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
             n=len(seen)+1
+            if a.rollout:
+                from .task_rollout import rollout
+                report=rollout(index,adapter,goal,policy,metadata,prefix,len(prefix),a.max_nodes,a.max_calls)
+                report["task_id"]=t.task_id
+                (a.out/f"rollout_{n}.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+                seen.add(t.student_id)
+                if len(seen)>=a.students: break
+                continue
             if a.task_first:
                 from dataclasses import asdict
                 from .task_agent import construct_tasks, construct_needs, materialize
