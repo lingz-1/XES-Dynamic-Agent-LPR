@@ -9,15 +9,18 @@ class Decision:
     evidence: tuple[tuple[str, str, str], ...]
     rationale: str
 
-def context(selection, goal, scores):
+def context(selection, goal, scores, retrieval=None):
     if set(scores) != set(selection.candidates):
         raise ValueError("Scores must match candidates")
-    return {"targets": list(goal.targets), "candidates": list(selection.candidates),
+    history = selection.graph.evidence if retrieval is None else retrieval.evidence
+    return {"queries": [] if retrieval is None else [{"target": q.target, "route": q.route} for q in retrieval.queries],
+            "missing_evidence": [] if retrieval is None else [{"target": q.target, "route": q.route} for q in retrieval.missing],
+            "targets": list(goal.targets), "candidates": list(selection.candidates),
             "edges": [{"source": e.source, "target": e.target,
                        "relation": e.relation.value, "provenance": e.provenance}
                       for e in selection.graph.edges],
             "history": [{"question": o.question, "correct": o.correct, "step": o.step}
-                        for o in selection.graph.evidence],
+                        for o in history],
             "proxy_gains": dict(scores),
             "allowed_activity": ["practice"],
             "instruction": "Select one candidate. Cite existing edges only. "
@@ -44,5 +47,5 @@ def reference_policy(ctx):
                      e["relation"] in ("ASSESSES", "REQUIRES"))
     return Decision(q, "practice", evidence, "Highest simulated proxy gain")
 
-def decide(selection, goal, scores, policy=reference_policy):
-    return validate(policy(context(selection, goal, scores)), selection)
+def decide(selection, goal, scores, policy=reference_policy, retrieval=None):
+    return validate(policy(context(selection, goal, scores, retrieval)), selection)
