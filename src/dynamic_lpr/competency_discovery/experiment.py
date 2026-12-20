@@ -46,7 +46,7 @@ class Workspace:
             if k not in self.allowed: raise ValueError("Unretrieved KC")
             qs=sorted(self.by_kc[k])
             offset=max(0,int(command.get("offset",0)))
-            qs=[q for q in qs if q not in self.seen][offset:offset+20]
+            qs=[q for q in qs if q not in self.seen and q not in self.listed][offset:offset+20]
             self.listed.update(qs)
             return [{"id":q,"kcs":sorted(self.mapping[q])} for q in qs]
         if op=="inspect_questions":
@@ -61,9 +61,12 @@ class Workspace:
         raise ValueError("Unknown operation")
 
     def validate(self, graph, evidence):
-        cs=graph["competencies"]; ts=graph["tasks"]
+        if not isinstance(graph,dict): raise ValueError("Graph must be an object")
+        cs=graph.get("competencies"); ts=graph.get("tasks")
         if not isinstance(cs,list) or not isinstance(ts,list) or not cs or not ts:
             raise ValueError("Nonempty competencies and tasks required")
+        if any(not isinstance(c,dict) or not isinstance(c.get("id"),str) for c in cs): raise ValueError("Invalid competency object or ID")
+        if any(not isinstance(t,dict) or not isinstance(t.get("id"),str) for t in ts): raise ValueError("Invalid task object or ID")
         cids={c["id"] for c in cs}; tids={t["id"] for t in ts}
         if len(cids)!=len(cs) or len(tids)!=len(ts) or cids&tids:
             raise ValueError("Duplicate IDs")
@@ -76,16 +79,18 @@ class Workspace:
         for t in ts:
             if t["competency"] not in cids: raise ValueError("Unknown competency")
             if not isinstance(t["requirement"],str) or not t["requirement"].strip(): raise ValueError("Missing task requirement")
+            if not isinstance(t.get("kcs"),list) or not isinstance(t.get("questions"),list): raise ValueError("Invalid task KC/question lists: "+t["id"])
             ks=set(t["kcs"]); qs=set(map(str,t["questions"]))
             if not ks or not qs or not ks<=self.allowed or not qs<=evidence:
-                raise ValueError("Ungrounded task")
+                raise ValueError("Ungrounded task "+t["id"]+"; unknown_KCs="+str(sorted(ks-self.allowed))+"; uninspected_questions="+str(sorted(qs-evidence)))
             if not ks<=set().union(*(self.mapping[q] for q in qs)):
-                raise ValueError("KC not supported by question mapping")
-            if any(not (self.mapping[q]&ks) for q in qs): raise ValueError("Unrelated question")
+                raise ValueError("KC not supported by question mapping in "+t["id"]+": "+str(sorted(ks-set().union(*(self.mapping[q] for q in qs)))))
+            if any(not (self.mapping[q]&ks) for q in qs): raise ValueError("Unrelated question in "+t["id"])
             covered.update(ks&self.targets)
         # A grounded partial graph is valid; coverage is reported, never fabricated.
         graph["coverage"]={"covered_targets":sorted(covered),"uncovered_targets":sorted(self.targets-covered),"ratio":len(covered)/len(self.targets)}
         for e in graph.get("supports",[]):
+            if not isinstance(e,dict): raise ValueError("Invalid support edge object")
             if e["source"] not in tids or e["target"] not in tids or e["source"]==e["target"] or not e.get("rationale"):
                 raise ValueError("Invalid task support")
         return graph
@@ -125,11 +130,12 @@ def run(ws, policy, max_calls):
                     validation_errors.append(str(exc))
                     context["validation_feedback"]={"error":str(exc),"instruction":"Repair only the invalid component; preserve grounded nodes and evidence. Partial target coverage is allowed."}
                     ws.trace.append({"phase":"validation_failed","error":str(exc)})
-                    if forced:
-                        break
+                    # A failed graph is not a reason to stop: allow a targeted repair,
+                    # even when evidence retrieval has been closed.
                     continue
             if forced:
-                break
+                context["validation_feedback"]={"error":"Evidence retrieval closed","instruction":"Return a grounded graph or graph:null; no more tool commands."}
+                continue
             commands=raw["commands"]
             if not isinstance(commands,list) or not 1<=len(commands)<=5: raise ValueError("1-5 commands required")
             new_evidence_before=len(ws.seen)
@@ -174,14 +180,15 @@ def run(ws, policy, max_calls):
         if verdict=="supported" and not ids: continue
         valid[cid]=row
     # Revision may remove or refine constructs, but cannot invent evidence.
-    revised=policy.request("Revise the graph in response to the independent review. Return JSON graph in the same schema. Use only existing question IDs in the original graph. Do not add new competency IDs or assert that revised definitions were independently validated. If no defensible complete graph exists return {\\\"graph\\\":null}.",{"graph":graph,"reviews":valid})
+    revised=policy.request("Revise the graph in response to the independent review. Return JSON graph in the same schema. Use only existing question IDs in the original graph. Do not add new competency IDs or assert that revised definitions were independently validated. Partial target coverage is permitted; never invent evidence to fill gaps. If no defensible grounded graph exists return {\\\"graph\\\":null}.",{"graph":graph,"reviews":valid})
     ws.trace.append({"phase":"revise","response":revised})
     final=None
     try:
         candidate=ws.validate(revised["graph"],ws.seen)
         if not {c["id"] for c in candidate["competencies"]}<={c["id"] for c in graph["competencies"]}: raise ValueError("New competency in revision")
         final=candidate
-    except (ValueError,KeyError,TypeError): pass
+    except (ValueError,KeyError,TypeError) as exc:
+        validation_errors.append("revision: "+str(exc))
     # SUPPORTS edges are model hypotheses until independently verified; quarantine them.
     if final is not None:
         proposed=final.pop("supports",[])
