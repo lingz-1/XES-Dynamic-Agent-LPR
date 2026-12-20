@@ -5,7 +5,7 @@ def construct(index, goal, policy, history=(), cutoff=0, kt=None,
               max_nodes=200, max_calls=30, phase="goal", seed=None, metadata=None, task_context=None):
     if phase not in ("goal", "learner") or max_calls < 1:
         raise ValueError("Invalid phase or call budget")
-    ws = Workspace(index, goal, history if phase == "learner" else (), cutoff, max_nodes, metadata)
+    ws = Workspace(index, goal, history if phase == "learner" else (), cutoff, max_nodes, metadata, kt if phase == "learner" else None)
     if seed is not None:
         # Replay validated expansions rather than accepting arbitrary node IDs.
         for args in seed:
@@ -21,9 +21,9 @@ def construct(index, goal, policy, history=(), cutoff=0, kt=None,
         args = command.get("args", {})
         if op == "finish":
             return ws.graph(), trace
-        if op not in ("neighbors", "expand", "prune", "evidence", "describe"):
+        if op not in ("neighbors", "expand", "prune", "evidence", "describe", "diagnose"):
             raise ValueError("Unsupported tool")
-        if phase == "goal" and op == "evidence":
+        if phase == "goal" and op in ("evidence", "diagnose"):
             raise ValueError("Learner evidence unavailable in goal phase")
         try:
             result = getattr(ws, op)(**args)
