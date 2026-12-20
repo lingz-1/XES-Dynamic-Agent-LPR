@@ -1,7 +1,6 @@
 """Development-only XES training entry point; explicit synthetic goal."""
 import argparse
 import json
-import os
 from pathlib import Path
 from .adapters import load_xes_graph
 from .competency import attach_competencies
@@ -11,7 +10,7 @@ from .schema import Goal, Kind, Relation
 from .kt_bridge import load_qdkt, eligible_questions
 from .selection import select
 from .refresh import AgentRefresh
-from .model_policy import ModelPolicy
+from .api_config import api_policy
 from .rl_env import GraphEnv
 from .train import train
 
@@ -58,8 +57,7 @@ def main():
                 break
     refresh = None
     if args.mode == "agent":
-        policy = ModelPolicy(os.environ["LPR_API_ENDPOINT"],os.environ["LPR_API_MODEL"],
-                             os.environ["LPR_API_KEY"])
+        policy = api_policy()
         refresh = AgentRefresh(index,goal,policy,policy,metadata,
                                candidate_budget=args.candidate_budget)
     def factory(task):
