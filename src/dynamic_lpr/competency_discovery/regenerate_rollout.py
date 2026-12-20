@@ -14,6 +14,7 @@ from .experiment import (Workspace, run as discover, merge_local_graphs,
 from .dynamic_replay import plan
 from ..kt_bridge import load_qdkt, initialize, snapshot
 from .task_history import task_prefix
+from .kc_baseline import kc_catalog_report
 from ..api_config import api_policy
 
 
@@ -50,7 +51,10 @@ def regenerate(graph, mapping, items, state, original, policy,
 def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             budget=10,replan_every=2,max_regenerations=2,max_calls=12,
             max_questions=30,max_focus_kcs=6,focus_threshold=0.7,
-            feedback_rule="threshold",seed=42,trigger="periodic"):
+            feedback_rule="threshold",seed=42,trigger="periodic",
+            policy_mode="dynamic_task",kc_per_target=20):
+    if policy_mode not in ("dynamic_task","kc_catalog"):
+        raise ValueError("Unknown policy mode")
     if trigger not in ("periodic","exhaustion","hybrid"):
         raise ValueError("Unknown regeneration trigger")
     if feedback_rule not in ("threshold","bernoulli"):
@@ -68,8 +72,9 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     _,initial=snapshot(adapter,state)
     if any(k not in initial for k in targets):
         raise ValueError("Missing diagnostic target")
-    current=report
     eligible={str(q) for q in adapter.eligible}&{str(q) for q in adapter.mapping}
+    current=(kc_catalog_report(mapping,targets,eligible,initial,kc_per_target)
+             if policy_mode=="kc_catalog" else report)
     used=set()
     history=[]
     events=[]
@@ -85,7 +90,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         should_regenerate=(trigger=="periodic" and periodic or
                            trigger=="exhaustion" and exhausted or
                            trigger=="hybrid" and (periodic or exhausted))
-        if should_regenerate and attempted<max_regenerations:
+        if policy_mode=="dynamic_task" and should_regenerate and attempted<max_regenerations:
             _,now=snapshot(adapter,state)
             attempted+=1
             updated,event=regenerate(kc_graph,mapping,items,now,targets,policy,
@@ -105,7 +110,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         # Each epoch has a separate action history, so old actions need not be
         # present in a newly generated graph.
         proposal=plan(current,epoch_feedback,budget=len(epoch_actions)+1,
-                      replan_every=replan_every,mode="dynamic_task",
+                      replan_every=replan_every,mode=("kc_only" if policy_mode=="kc_catalog" else "dynamic_task"),
                       fixed_prefix=epoch_actions,
                       allowed_questions=(eligible-used)|set(epoch_actions))
         # The planner's prefix must stay eligible within its own epoch.
@@ -137,6 +142,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             "initial_ep":ep(initial),"final_ep":ep(final),
             "delta_ep":ep(final)-ep(initial),"steps_executed":len(history),
             "feedback_rule":feedback_rule,"seed":seed,"trigger":trigger,
+            "policy_mode":policy_mode,"candidate_source":current.get("candidate_source","agent_task_evidence"),
             "focus_threshold":focus_threshold,"attempted_regenerations":attempted,
             "initial_target_mean_probability":sum(initial[k] for k in targets)/len(targets),
             "final_target_mean_probability":sum(final[k] for k in targets)/len(targets),
@@ -145,7 +151,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             "limitations":["Simulated responses, not observed learning.",
                            "Agent regenerations use text-only question evidence.",
                            "No independent cognitive task validation.",
-                           "Candidate pools vary after regeneration; compare compute and coverage separately."]}
+                           "Candidate pools vary by policy; this is a full-catalog KC retrieval control, not a matched-candidate structural ablation."]}
 
 
 def main():
@@ -163,6 +169,8 @@ def main():
     p.add_argument("--feedback-rule",choices=("threshold","bernoulli"),default="threshold")
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--trigger",choices=("periodic","exhaustion","hybrid"),default="periodic")
+    p.add_argument("--policy-mode",choices=("dynamic_task","kc_catalog"),default="dynamic_task")
+    p.add_argument("--kc-per-target",type=int,default=20)
     p.add_argument("--out",type=Path)
     a=p.parse_args()
     report=json.loads(a.report.read_text(encoding="utf-8"))
@@ -184,7 +192,7 @@ def main():
     result=rollout(report,adapter,matches[0],graph,mapping,items,api_policy(),
                    a.budget,a.replan_every,a.max_regenerations,a.max_calls,
                    a.max_questions,a.max_focus_kcs,a.focus_threshold,
-                   a.feedback_rule,a.seed,a.trigger)
+                   a.feedback_rule,a.seed,a.trigger,a.policy_mode,a.kc_per_target)
     out=a.out or a.report.with_name(a.report.stem+"_regenerated_rollout.json")
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
