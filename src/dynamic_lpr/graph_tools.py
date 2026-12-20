@@ -1,9 +1,10 @@
 """Bounded graph workspace: policy chooses expansions; tools enforce provenance."""
 from .schema import Kind, Relation
 from .subgraph import TaskGraph
+from .needs import profile
 
 class Workspace:
-    def __init__(self, index, goal, history=(), cutoff=0, max_nodes=200, metadata=None):
+    def __init__(self, index, goal, history=(), cutoff=0, max_nodes=200, metadata=None, kt=None):
         self.index = index
         self.targets = set(goal.targets)
         if not self.targets <= index.nodes.keys() or len(self.targets) > max_nodes:
@@ -12,6 +13,8 @@ class Workspace:
         self.history = tuple(o for o in history if o.step < cutoff)
         self.max_nodes = max_nodes
         self.metadata = metadata or {}
+        self.kt = kt or {}
+        self.cutoff = cutoff
 
     def neighbors(self, anchor, relation, offset=0, limit=30):
         if anchor not in self.keep or not 1 <= limit <= 100 or offset < 0:
@@ -69,6 +72,11 @@ class Workspace:
         return {"count": len(records), "errors": sum(not o.correct for o in records),
                 "records": [{"question": o.question, "correct": o.correct, "step": o.step}
                             for o in records[offset:offset+limit]]}
+
+    def diagnose(self, node):
+        if node not in self.keep:
+            raise ValueError("Unknown workspace node")
+        return profile(self.index, node, self.history, self.cutoff, self.kt)
 
     def graph(self):
         return TaskGraph(tuple(self.index.nodes[k] for k in sorted(self.keep)),
