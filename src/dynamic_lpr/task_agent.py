@@ -2,6 +2,7 @@
 from .schema import Kind, Relation
 from .subgraph import TaskGraph
 from .task_structure import goal_tasks, activate, task_evidence
+from .task_evidence import conditioned, rank_resources
 
 def construct_tasks(index,goal,policy,metadata,max_calls=4):
     targets=set(goal.targets)
@@ -26,7 +27,7 @@ def construct_tasks(index,goal,policy,metadata,max_calls=4):
             context["previous"]=raw
     raise ValueError("Goal task validation failed: "+str(context.get("validation_error")))
 
-def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_calls=4):
+def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_calls=4,probabilities=None):
     from dataclasses import asdict
     context={"tasks":[asdict(t) for t in tasks],"evidence":{}}
     for t in tasks:
@@ -37,6 +38,7 @@ def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_c
                     from .needs import profile
                     ev[e.source]=profile(index,e.source,history,cutoff,kt)
         context["evidence"][t.id]=ev
+        context.setdefault("conditioned_evidence",{})[t.id]=conditioned(index,t,history,cutoff)
     ids={k for ev in context["evidence"].values() for k in ev}
     context["names"]={k:metadata.get(k,{}).get("name",k) for k in ids}
     trace=[]
@@ -47,6 +49,8 @@ def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_c
             needs=activate(index,tasks,raw["needs"],history,cutoff,kt,eligible)
             if not any(n["candidate_questions"] for n in needs):
                 raise ValueError("No eligible resources for active needs")
+            for n in needs:
+                n["candidate_questions"]=rank_resources(index,n,history,cutoff,probabilities or {})
             return needs,trace
         except (ValueError,KeyError,TypeError) as exc:
             context["validation_error"]=str(exc)
