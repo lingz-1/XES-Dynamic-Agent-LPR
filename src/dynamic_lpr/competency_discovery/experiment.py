@@ -190,7 +190,17 @@ def main():
     for t in tasks:
         if t.student_id in seen: continue
         full=tuple(dict.fromkeys("KC:"+str(k) for k in t.targets))
-        # Older frozen Task objects do not expose concepts. Reconstruct KC lists\n        # from the catalog; reject missing IDs rather than silently dropping evidence.\n        history_kcs=getattr(t,"concepts",None)\n        if history_kcs is None:\n            missing=[q for q in t.questions if str(q) not in mapping]\n            if missing: raise ValueError(f"History questions missing KC mapping: {missing[:5]}")\n            history_kcs=[tuple(int(k.removeprefix("KC:")) for k in sorted(mapping[str(q)])) for q in t.questions]\n        prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i)
+        # Legacy frozen tasks omit per-event KC lists.
+        history_kcs = getattr(t, "concepts", None)
+        if history_kcs is None:
+            missing = [q for q in t.questions if str(q) not in mapping]
+            if missing:
+                raise ValueError(f"History questions missing KC mapping: {missing[:5]}")
+            history_kcs = [mapping[str(q)] for q in t.questions]
+        prefix = tuple(
+            Interaction("Q:" + str(q), tuple("KC:" + str(k) for k in ks), bool(y), i)
+            for i, (q, ks, y) in enumerate(zip(t.questions, history_kcs, t.responses))
+        )
                      for i,(q,ks,y) in enumerate(zip(t.questions,history_kcs,t.responses)))
         _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
         values={k:state.get(k) for k in full}
