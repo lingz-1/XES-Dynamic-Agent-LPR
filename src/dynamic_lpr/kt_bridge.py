@@ -11,8 +11,9 @@ def load_qdkt(lpr_root, kt_root, device="cuda"):
     root = Path(lpr_root).resolve()
     sys.path.insert(0, str(root))
     from scripts.qdkt_adapter import load_adapter
-    return load_adapter(Path(kt_root).resolve(),
+    adapter, lock = load_adapter(Path(kt_root).resolve(),
                         root / "artifacts/tasks/v2_qdkt_window", device)
+    return adapter
 
 def initialize(adapter, history, cutoff):
     prefix = [o for o in history if o.step < cutoff]
