@@ -29,8 +29,9 @@ def regenerate(graph, mapping, items, state, original, policy,
         return None,{"reason":"no_focus_group"}
     ws=Workspace(graph,mapping,items,groups[0],max_questions)
     # Exclude practiced questions from evidence search, not merely from final selection.
-    ws.seen.update(map(str,excluded_questions))
-    ws.listed.update(map(str,excluded_questions))
+    excluded=set(map(str,excluded_questions))
+    for kc in ws.by_kc:
+        ws.by_kc[kc]=[q for q in ws.by_kc[kc] if q not in excluded]
     result=discover(ws,policy,max_calls)
     merged=merge_local_graphs([result],active)
     if not merged["tasks"]:
