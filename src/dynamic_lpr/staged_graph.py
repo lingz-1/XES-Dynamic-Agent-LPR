@@ -13,13 +13,13 @@ def construct_staged(index,goal,policy,history=(),cutoff=0,kt=None,metadata=None
     allowed_rel={Relation.SUPPORTS,Relation.PREREQUISITE_OF,Relation.ASSESSES,Relation.REQUIRES}
     trace=[]
     def describe(k):
-        return {"id":k,"kind":index.nodes[k].kind.value,"metadata":metadata.get(k,{})}
+        return {"id":k,"kind":index.nodes[k].kind.value,"metadata":{key:str(value)[:240] for key,value in metadata.get(k,{}).items() if key in ("name","definition","task_requirements","path")}}
     def ask(stage,instruction,context):
         start=time.perf_counter()
         print(phase,stage,"requesting API...",flush=True)
         result=policy.request(instruction,context)
         elapsed=time.perf_counter()-start
-        trace.append({"stage":stage,"input":context,"result":result,"api_seconds":elapsed})
+        trace.append({"stage":stage,"input":context,"result":result,"api_seconds":elapsed,"api_usage":getattr(policy,"last_usage",{})})
         print(phase,stage,f"{elapsed:.2f}s",flush=True)
         return result
     def incoming(anchors,relations):
@@ -45,7 +45,7 @@ def construct_staged(index,goal,policy,history=(),cutoff=0,kt=None,metadata=None
     extra=incoming(anchors,{Relation.PREREQUISITE_OF})
     pool=anchors|{e.source for e in extra}
     resources=incoming(pool,{Relation.ASSESSES,Relation.REQUIRES})
-    pool.update(e.source for e in resources)
+    # Questions are retrieved locally after semantic structure selection.
     # Compact question options by grouping identical educational relations.
     groups={}
     for e in resources:
@@ -57,10 +57,10 @@ def construct_staged(index,goal,policy,history=(),cutoff=0,kt=None,metadata=None
     context={"phase":phase,"targets":sorted(targets),"selected_structure":sorted(anchors),
              "analysis":first,"knowledge_options":[describe(k) for k in sorted(pool) if index.nodes[k].kind!=Kind.QUESTION],
              "relations":[edge(e) for e in structural+extra],
-             "question_options":[{"id":q,"links":links,**({"history":counts.get(q,(0,0))} if phase=="learner" else {})} for q,links in sorted(groups.items())],
+             "resource_counts":{k:sum(e.target==k for e in resources) for k in sorted(pool)},
              "max_nodes":max_nodes,"max_questions":50}
     for attempt in range(max_calls-1):
-        result=ask("selection","Return JSON with node_ids (array) and rationale. Include all target IDs, relevant supporting knowledge and 1-50 questions. Every node must connect to a target by retained directed educational edges. Select only listed IDs. Respect max_nodes. Prerequisites are provisional; relevance is not causal learning gain.",context)
+        result=ask("selection","Return JSON with node_ids (array) and rationale. Include all target IDs and relevant supporting knowledge. Do not select question IDs. Every node must connect to a target by retained directed educational edges. Select only listed IDs. Respect max_nodes. Prerequisites are provisional; relevance is not causal learning gain.",context)
         keep=set(result["node_ids"])
         edges=tuple(e for e in index.edges if e.source in keep and e.target in keep and e.relation in allowed_rel)
         reached=set(targets)
@@ -68,13 +68,25 @@ def construct_staged(index,goal,policy,history=(),cutoff=0,kt=None,metadata=None
             nxt=reached|{e.source for e in edges if e.target in reached}
             if nxt==reached: break
             reached=nxt
-        questions=keep&groups.keys()
+        questions={q for q,links in groups.items() if any(link[1] in keep for link in links)}
         errors=[]
         if not targets<=keep<=pool or len(keep)>max_nodes: errors.append("Invalid IDs or node budget")
         if reached!=keep: errors.append("Disconnected nodes")
-        if not 1<=len(questions)<=50: errors.append("Require 1-50 questions")
+        if not questions: errors.append("No locally retrievable questions")
+        if len(keep)>=max_nodes: errors.append("No room for resources")
         if structural and not (keep-targets)&available: errors.append("Missing supporting structure")
         if not errors:
+            # Deterministic round-robin coverage across retained educational anchors.
+            buckets={k:sorted(q for q in questions if any(link[1]==k for link in groups[q])) for k in sorted(keep)}
+            chosen=set()
+            limit=min(50,max_nodes-len(keep))
+            while len(chosen)<limit and any(buckets.values()):
+                for bucket in buckets.values():
+                    while bucket and bucket[0] in chosen: bucket.pop(0)
+                    if bucket and len(chosen)<limit: chosen.add(bucket.pop(0))
+            keep.update(chosen)
+            edges=tuple(e for e in index.edges if e.source in keep and e.target in keep and e.relation in allowed_rel)
+            trace.append({"stage":"local_resources","eligible_count":len(questions),"selected":sorted(chosen)})
             return TaskGraph(tuple(index.nodes[k] for k in sorted(keep)),edges,
                              tuple(o for o in prefix if o.question in keep)),trace
         context["validation_errors"]=errors
