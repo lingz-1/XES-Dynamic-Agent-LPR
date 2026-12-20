@@ -17,6 +17,7 @@ def main():
     for name in ("processed","kt-root","lpr-root"):
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--target",help="Explicit competency ID; omit to list competencies")
+    p.add_argument("--task-first",action="store_true",help="Audit executable task-conditioned needs")
     p.add_argument("--locked",action="store_true",help="Use original locked KC goals")
     p.add_argument("--students",type=int,default=2)
     p.add_argument("--max-calls",type=int,default=8)
@@ -37,6 +38,7 @@ def main():
         return
     if (not a.locked and index.nodes[a.target].kind!=Kind.COMPETENCY) or a.students<1:
         p.error("competency target and positive student count required")
+    if a.task_first and not a.locked: p.error("--task-first requires --locked")
     policy=api_policy()
     a.out.mkdir(parents=True,exist_ok=True)
     def save(name,graph,trace):
@@ -54,8 +56,24 @@ def main():
             goal=Goal(tuple("KC:"+str(k) for k in t.targets),10)
             prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i) for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
             _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
-            graph,trace=construct_staged(index,goal,policy,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
             n=len(seen)+1
+            if a.task_first:
+                from dataclasses import asdict
+                from .task_agent import construct_tasks, construct_needs, materialize
+                from .kt_bridge import eligible_questions
+                task_plan,goal_trace=construct_tasks(index,goal,policy,metadata,a.max_calls)
+                needs,learner_trace=construct_needs(index,task_plan,policy,prefix,len(prefix),state,eligible_questions(adapter),metadata,a.max_calls)
+                graph=materialize(index,task_plan,[],max_nodes=a.max_nodes)
+                learner=materialize(index,task_plan,needs,prefix,len(prefix),a.max_nodes)
+                save(f"goal_{n}.json",graph,goal_trace)
+                save(f"learner_{n}.json",learner,learner_trace)
+                payload={"task_id":t.task_id,"tasks":[asdict(x) for x in task_plan],"needs":needs,"kt_proxy":state,
+                         "selected_questions":[x.id for x in learner.nodes if x.kind==Kind.QUESTION]}
+                (a.out/f"tasks_{n}.json").write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding="utf-8")
+                seen.add(t.student_id)
+                if len(seen)>=a.students: break
+                continue
+            graph,trace=construct_staged(index,goal,policy,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
             save(f"goal_{n}.json",graph,trace)
             learner,trace=construct_staged(index,goal,policy,prefix,len(prefix),state,metadata=metadata,phase="learner",base=graph,max_nodes=a.max_nodes,max_calls=a.max_calls)
             save(f"learner_{n}.json",learner,trace)
