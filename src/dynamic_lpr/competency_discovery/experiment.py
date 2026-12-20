@@ -49,6 +49,58 @@ def select_focus_targets(graph, targets, max_focus):
     return sorted(selected)
 
 
+def partition_focus_targets(graph, targets, max_focus, max_subgraphs):
+    """Disjoint deterministic focus groups, without changing the locked goal."""
+    remaining=set(targets)
+    groups=[]
+    while remaining and len(groups)<max_subgraphs:
+        focus=select_focus_targets(graph,remaining,max_focus)
+        if not focus or not set(focus)<=remaining:
+            raise ValueError("Focus partition failed")
+        groups.append(focus)
+        remaining.difference_update(focus)
+    return groups,sorted(remaining)
+
+
+def merge_local_graphs(reports, all_targets):
+    """Collision-free union; semantic equivalence is NOT assumed or auto-merged."""
+    competencies=[]
+    tasks=[]
+    hypotheses=[]
+    origins={}
+    for index,report in enumerate(reports,1):
+        graph=report.get("graph")
+        if not isinstance(graph,dict):
+            continue
+        prefix="S"+str(index)+"_"
+        cid_map={c["id"]:prefix+c["id"] for c in graph["competencies"]}
+        tid_map={t["id"]:prefix+t["id"] for t in graph["tasks"]}
+        for c in graph["competencies"]:
+            node=dict(c)
+            node["id"]=cid_map[c["id"]]
+            competencies.append(node)
+            origins[node["id"]]={"subgraph":index,"original_id":c["id"]}
+        for t in graph["tasks"]:
+            node=dict(t)
+            node["id"]=tid_map[t["id"]]
+            node["competency"]=cid_map[t["competency"]]
+            tasks.append(node)
+            origins[node["id"]]={"subgraph":index,"original_id":t["id"]}
+        for edge in graph.get("hypothesized_supports",[]):
+            if edge.get("source") in tid_map and edge.get("target") in tid_map:
+                hypotheses.append({**edge,"source":tid_map[edge["source"]],"target":tid_map[edge["target"]]})
+    covered=set()
+    for task in tasks:
+        covered.update(set(task["kcs"])&set(all_targets))
+    return {"competencies":competencies,"tasks":tasks,"supports":[],
+            "hypothesized_supports":hypotheses,"origins":origins,
+            "coverage":{"covered_targets":sorted(covered),
+                        "uncovered_targets":sorted(set(all_targets)-covered),
+                        "ratio":len(covered)/len(all_targets)},
+            "merge_status":"namespace_union_only_no_semantic_deduplication"}
+
+
+
 class Workspace:
     def __init__(self, graph, mapping, items, targets, budget):
         self.kcs={n["id"]:n for n in graph["nodes"]}
@@ -250,9 +302,10 @@ def main():
     p.add_argument("--max-calls",type=int,default=20)
     p.add_argument("--max-questions",type=int,default=40)
     p.add_argument("--max-focus-kcs",type=int,default=6,help="Maximum local target KCs per discovery run; full evaluation targets remain unchanged")
+    p.add_argument("--max-subgraphs",type=int,default=1,help="Maximum sequential disjoint local subgraphs per student")
     p.add_argument("--out",type=Path,default=Path("artifacts/competency_discovery/graph.json"))
     a=p.parse_args()
-    if a.max_calls<1 or a.max_questions<1 or a.max_focus_kcs<1: p.error("Positive budgets required")
+    if a.max_calls<1 or a.max_questions<1 or a.max_focus_kcs<1 or a.max_subgraphs<1: p.error("Positive budgets required")
     root=a.processed/"data"
     kc=root/"graph/ability_graph_v2/direct_node_relations_v1_4/kc/preprocessed_v1/kc_graph_preprocessed_v1.json"
     mp=root/"questions/question_kc.json"; ip=root/"questions/items.jsonl"
@@ -265,21 +318,33 @@ def main():
     graph=load(kc); mapping=load(mp)
     policy=api_policy()
     def execute(targets, full_targets, output, task_id=None, initial_state=None):
-        focus=select_focus_targets(graph,targets,a.max_focus_kcs)
-        ws=Workspace(graph,mapping,items,focus,a.max_questions)
-        report=run(ws,policy,a.max_calls)
-        report.update({"targets":sorted(ws.targets),"all_unmastered_targets":sorted(set(targets)),
-                       "deferred_targets":sorted(set(targets)-set(focus)),
-                       "focus_selection":{"method":"largest_connected_component_frontier","max_focus_kcs":a.max_focus_kcs},
-                       "evaluation_targets":list(full_targets),
-                       "task_id":task_id,"initial_target_kt":initial_state,
-                       "sha256":{str(p):digest(p) for p in (kc,mp,ip)},
-                       "limitations":["Text-only API; image content not inspected.",
-                                      "Model review is not human validation.",
-                                      "No learning outcome is evaluated by this construction audit."]})
+        groups,deferred=partition_focus_targets(graph,targets,a.max_focus_kcs,a.max_subgraphs)
+        local_reports=[]
+        for index,focus in enumerate(groups,1):
+            ws=Workspace(graph,mapping,items,focus,a.max_questions)
+            report=run(ws,policy,a.max_calls)
+            report["targets"]=sorted(ws.targets)
+            report["subgraph_index"]=index
+            local_reports.append(report)
+        merged=merge_local_graphs(local_reports,targets)
+        report={"status":"merged_unvalidated" if merged["tasks"] else "incomplete",
+                "graph":merged,"subgraphs":local_reports,
+                "targets":sorted(set().union(*(set(g) for g in groups))),
+                "all_unmastered_targets":sorted(set(targets)),
+                "deferred_targets":deferred,
+                "focus_groups":groups,
+                "focus_selection":{"method":"sequential_connected_components","max_focus_kcs":a.max_focus_kcs,
+                                   "max_subgraphs":a.max_subgraphs},
+                "evaluation_targets":list(full_targets),
+                "task_id":task_id,"initial_target_kt":initial_state,
+                "sha256":{str(path):digest(path) for path in (kc,mp,ip)},
+                "limitations":["Text-only API; image content not inspected.",
+                               "Model review is not human validation.",
+                               "Merged nodes are namespaced only; no semantic deduplication or cross-subgraph relation validation.",
+                               "No learning outcome is evaluated by this construction audit."]}
         output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
-        print(report["status"],output,flush=True)
+        print(report["status"],output,"subgraphs",len(groups),flush=True)
     if a.targets:
         targets=[k if k.startswith("KC:") else "KC:"+k for k in a.targets]
         execute(targets,targets,a.out)
@@ -320,7 +385,7 @@ def main():
             continue
         output=a.out.parent/(a.out.stem+"_"+str(len(selected)+1)+".json")
         execute(unmet,full,output,t.task_id,{k:float(v) for k,v in values.items()})
-        selected.append({"task_id":t.task_id,"unmet":unmet,"focus":select_focus_targets(graph,unmet,a.max_focus_kcs),"evaluation_targets":full,"output":str(output)})
+        selected.append({"task_id":t.task_id,"unmet":unmet,"focus_groups":partition_focus_targets(graph,unmet,a.max_focus_kcs,a.max_subgraphs)[0],"evaluation_targets":full,"output":str(output)})
         seen.add(t.student_id)
         if len(selected)>=a.students: break
     summary=a.out.parent/"discovery_selection.json"
