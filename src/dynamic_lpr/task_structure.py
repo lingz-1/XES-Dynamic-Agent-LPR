@@ -45,10 +45,10 @@ def activate(index,tasks,raw,history,cutoff,kt,eligible):
             raise ValueError("Invalid need priority or anchors")
         if kind=="knowledge_support":
             allowed=set(t.targets)|{e.source for k in t.targets for e in index.incoming[k] if e.relation==Relation.PREREQUISITE_OF}
-            if not anchors<=allowed: raise ValueError("Invalid knowledge anchors")
+            if not anchors<=allowed: raise ValueError(f"Task {t.id}: invalid knowledge anchors {sorted(anchors-allowed)}; allowed {sorted(allowed)}")
             qs={e.source for k in anchors for e in index.incoming[k] if e.relation==Relation.ASSESSES}
         elif kind in ("cognitive_practice","diagnosis"):
-            if not anchors<=set(t.competencies): raise ValueError("Invalid cognitive anchors")
+            if not anchors<=set(t.competencies): raise ValueError(f"Task {t.id}: invalid cognitive anchors {sorted(anchors-set(t.competencies))}; allowed {list(t.competencies)}")
             knowledge={e.source for k in t.targets for e in index.incoming[k] if e.relation==Relation.ASSESSES}
             cognitive={e.source for k in anchors for e in index.incoming[k] if e.relation==Relation.REQUIRES}
             qs=knowledge&cognitive
