@@ -7,6 +7,48 @@ from collections import defaultdict
 from ..adapters import load, digest
 from ..api_config import api_policy
 
+def select_focus_targets(graph, targets, max_focus):
+    """Choose a deterministic connected local KC subset; never change evaluation goals."""
+    targets=set(targets)
+    if max_focus < 1:
+        raise ValueError("max_focus must be positive")
+    if len(targets) <= max_focus:
+        return sorted(targets)
+    adjacency={k:set() for k in targets}
+    for edge in graph["edges"]:
+        a,b=edge["source_id"],edge["target_id"]
+        if a in targets and b in targets and a!=b:
+            adjacency[a].add(b)
+            adjacency[b].add(a)
+    # Prefer connected components, then extend within a component by frontier.
+    components=[]
+    unseen=set(targets)
+    while unseen:
+        seed=min(unseen)
+        component={seed}
+        frontier=[seed]
+        unseen.remove(seed)
+        while frontier:
+            node=frontier.pop(0)
+            for neighbor in sorted(adjacency[node]&unseen):
+                unseen.remove(neighbor)
+                component.add(neighbor)
+                frontier.append(neighbor)
+        components.append(component)
+    chosen_component=min(components,key=lambda c:(-len(c),min(c)))
+    seed=max(sorted(chosen_component),key=lambda k:(len(adjacency[k]&chosen_component),-len(k),k))
+    selected=[seed]
+    remaining=chosen_component-{seed}
+    while remaining and len(selected)<max_focus:
+        frontier={k for node in selected for k in adjacency[node]}&remaining
+        if not frontier:
+            break
+        nxt=max(sorted(frontier),key=lambda k:(len(adjacency[k]&chosen_component),k))
+        selected.append(nxt)
+        remaining.remove(nxt)
+    return sorted(selected)
+
+
 class Workspace:
     def __init__(self, graph, mapping, items, targets, budget):
         self.kcs={n["id"]:n for n in graph["nodes"]}
@@ -207,9 +249,10 @@ def main():
     p.add_argument("--min-unmastered",type=int,default=1)
     p.add_argument("--max-calls",type=int,default=20)
     p.add_argument("--max-questions",type=int,default=40)
+    p.add_argument("--max-focus-kcs",type=int,default=6,help="Maximum local target KCs per discovery run; full evaluation targets remain unchanged")
     p.add_argument("--out",type=Path,default=Path("artifacts/competency_discovery/graph.json"))
     a=p.parse_args()
-    if a.max_calls<1 or a.max_questions<1: p.error("Positive budgets required")
+    if a.max_calls<1 or a.max_questions<1 or a.max_focus_kcs<1: p.error("Positive budgets required")
     root=a.processed/"data"
     kc=root/"graph/ability_graph_v2/direct_node_relations_v1_4/kc/preprocessed_v1/kc_graph_preprocessed_v1.json"
     mp=root/"questions/question_kc.json"; ip=root/"questions/items.jsonl"
@@ -222,9 +265,13 @@ def main():
     graph=load(kc); mapping=load(mp)
     policy=api_policy()
     def execute(targets, full_targets, output, task_id=None, initial_state=None):
-        ws=Workspace(graph,mapping,items,targets,a.max_questions)
+        focus=select_focus_targets(graph,targets,a.max_focus_kcs)
+        ws=Workspace(graph,mapping,items,focus,a.max_questions)
         report=run(ws,policy,a.max_calls)
-        report.update({"targets":sorted(ws.targets),"evaluation_targets":list(full_targets),
+        report.update({"targets":sorted(ws.targets),"all_unmastered_targets":sorted(set(targets)),
+                       "deferred_targets":sorted(set(targets)-set(focus)),
+                       "focus_selection":{"method":"largest_connected_component_frontier","max_focus_kcs":a.max_focus_kcs},
+                       "evaluation_targets":list(full_targets),
                        "task_id":task_id,"initial_target_kt":initial_state,
                        "sha256":{str(p):digest(p) for p in (kc,mp,ip)},
                        "limitations":["Text-only API; image content not inspected.",
@@ -273,7 +320,7 @@ def main():
             continue
         output=a.out.parent/(a.out.stem+"_"+str(len(selected)+1)+".json")
         execute(unmet,full,output,t.task_id,{k:float(v) for k,v in values.items()})
-        selected.append({"task_id":t.task_id,"unmet":unmet,"evaluation_targets":full,"output":str(output)})
+        selected.append({"task_id":t.task_id,"unmet":unmet,"focus":select_focus_targets(graph,unmet,a.max_focus_kcs),"evaluation_targets":full,"output":str(output)})
         seen.add(t.student_id)
         if len(selected)>=a.students: break
     summary=a.out.parent/"discovery_selection.json"
