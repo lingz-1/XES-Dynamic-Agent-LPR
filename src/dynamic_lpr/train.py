@@ -17,12 +17,21 @@ def train(env_factory, tasks, updates=20, episodes_per_update=8,
     reports = []
     for i in range(updates):
         trajectories = []
+        metrics = []
         for _ in range(episodes_per_update):
             env = env_factory(rng.choice(tasks))
             trajectories.append(collect(env,model,device))
+            metrics.append(dict(env.metrics))
         report = update(model,optimizer,trajectories)
         report.update(update=i+1, mean_proxy_return=sum(
             sum(t.reward for t in tr) for tr in trajectories)/len(trajectories))
+        valid = [m["ep"] for m in metrics if m["ep"] is not None]
+        report.update(ep=sum(valid)/len(valid) if valid else None,
+                      valid_ep_episodes=len(valid),
+                      initially_mastered_episodes=len(metrics)-len(valid),
+                      initial_mastery=sum(m["initial_score"]/m["target_count"] for m in metrics)/len(metrics),
+                      final_mastery=sum(m["target_mastery_rate"] for m in metrics)/len(metrics),
+                      episode_metrics=metrics)
         reports.append(report)
         if checkpoint is not None:
             path = Path(checkpoint)
