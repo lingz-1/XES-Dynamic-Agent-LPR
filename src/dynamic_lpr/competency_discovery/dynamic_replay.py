@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 
-def plan(report, feedback, budget=10, replan_every=2, mode="dynamic_task"):
+def plan(report, feedback, budget=10, replan_every=2, mode="dynamic_task", fixed_prefix=(), allowed_questions=None):
     if budget<1 or replan_every<1:
         raise ValueError("budgets must be positive")
     if mode not in ("kc_only","static_task","dynamic_task","dynamic_no_relations"):
@@ -21,6 +21,11 @@ def plan(report, feedback, budget=10, replan_every=2, mode="dynamic_task"):
         for item in row["resources"]:
             options.append({"question_id":str(item["question_id"]),"task_id":row["task_id"],
                             "kcs":set(item["matched_kcs"])})
+    if allowed_questions is not None:
+        allowed_questions=set(map(str,allowed_questions))
+        options=[o for o in options if o["question_id"] in allowed_questions]
+    if len(set(fixed_prefix))!=len(fixed_prefix):
+        raise ValueError("fixed_prefix contains repeated questions")
     targets=set(report.get("evaluation_targets") or report.get("targets") or [])
     initial=dict(report.get("initial_target_kt") or {})
     edges=graph.get("hypothesized_supports",[])
@@ -69,7 +74,13 @@ def plan(report, feedback, budget=10, replan_every=2, mode="dynamic_task"):
                 if frozen_order is None:
                     frozen_order=[o["question_id"] for o in ordered]
                 ordered=sorted(available,key=lambda o:frozen_order.index(o["question_id"]))
-        chosen=ordered[0]
+        if step<len(fixed_prefix):
+            matches=[o for o in available if o["question_id"]==str(fixed_prefix[step])]
+            if not matches:
+                raise ValueError("fixed_prefix question unavailable at step "+str(step))
+            chosen=matches[0]
+        else:
+            chosen=ordered[0]
         used.add(chosen["question_id"])
         if not any(o["task_id"]==chosen["task_id"] and o["question_id"] not in used for o in options):
             completed.add(chosen["task_id"])
@@ -77,7 +88,7 @@ def plan(report, feedback, budget=10, replan_every=2, mode="dynamic_task"):
                       "task_id":chosen["task_id"],"matched_kcs":sorted(chosen["kcs"]),
                       "state_source":"feedback" if step and step<=len(feedback) else "initial_or_last_known",
                       "replan_boundary":step%replan_every==0,
-                      "subgraph_regenerated":False})
+                      "subgraph_regenerated":False,"fixed_history":step<len(fixed_prefix)})
     return {"status":"feedback_replay_not_KT_rollout","mode":mode,
             "evaluation_targets":sorted(targets),"budget":budget,
             "steps":trace,"final_state_if_provided":state,
