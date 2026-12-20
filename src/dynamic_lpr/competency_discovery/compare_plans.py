@@ -36,11 +36,12 @@ def compare(report, budget=8):
     queues={t["id"]:sorted((q for q in universe if t["id"] in task_for_question[q]),
                             key=lambda q:(-score(q),q)) for t in tasks}
     def round_robin(order):
+        local_queues={k:list(v) for k,v in queues.items()}
         result=[]
         while len(result)<budget:
             progressed=False
             for task_id in order:
-                queue=queues[task_id]
+                queue=local_queues[task_id]
                 while queue and queue[0] in result:
                     queue.pop(0)
                 if queue and len(result)<budget:
