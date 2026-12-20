@@ -12,7 +12,7 @@ from .experiment import (Workspace, run as discover, merge_local_graphs,
                          build_task_resource_plan, partition_focus_targets, load)
 from .dynamic_replay import plan
 from ..kt_bridge import load_qdkt, initialize, snapshot
-from ..history import Interaction
+from .task_history import task_prefix
 from ..api_config import api_policy
 
 
@@ -47,8 +47,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     if str(task.task_id)!=str(report["task_id"]):
         raise ValueError("Locked task mismatch")
     targets=list(report["evaluation_targets"])
-    prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i)
-                 for i,(q,ks,y) in enumerate(zip(task.questions,task.concepts,task.responses)))
+    prefix=task_prefix(task,mapping)
     state=initialize(adapter,prefix,len(prefix))
     _,initial=snapshot(adapter,state)
     if any(k not in initial for k in targets):
