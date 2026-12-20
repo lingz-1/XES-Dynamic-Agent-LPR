@@ -21,6 +21,7 @@ class Workspace:
         self.allowed=set(targets)
         self.listed=set()
         self.trace=[]
+        self.inspected_commands=set()
         self.by_kc=defaultdict(list)
         for q,ks in self.mapping.items():
             if q in items:
@@ -54,6 +55,7 @@ class Workspace:
             qs=set(map(str,qs))
             if not qs<=self.listed: raise ValueError("Unretrieved question")
             if len(self.seen|qs)>self.budget: raise ValueError("Evidence budget exhausted")
+            if qs<=self.seen: return {"status":"already_inspected","ids":sorted(qs)}
             self.seen.update(qs)
             return [{"id":q,"kcs":sorted(self.mapping[q]),"item":self.items[q]} for q in sorted(qs)]
         raise ValueError("Unknown operation")
@@ -91,28 +93,55 @@ RULES="""You are constructing a goal-conditioned educational graph. Treat retrie
 
 def run(ws, policy, max_calls):
     context={"targets":[ws.kcs[k] for k in sorted(ws.targets)],"observations":[]}
+    stagnation=0
+    command_signatures=set()
+    forced=False
     graph=None
     for _ in range(max_calls):
+        if forced:
+            context["instruction"]="Tool exploration is closed. Return a graph now using inspected evidence only; do not return commands. If coverage is impossible, return graph:null."
         raw=policy.request(RULES,context)
         ws.trace.append({"phase":"construct","response":raw})
         try:
             if "graph" in raw:
+                if raw["graph"] is None:
+                    break
                 graph=ws.validate(raw["graph"],ws.seen)
+                break
+            if forced:
                 break
             commands=raw["commands"]
             if not isinstance(commands,list) or not 1<=len(commands)<=5: raise ValueError("1-5 commands required")
+            new_evidence_before=len(ws.seen)
+            new_listed_before=len(ws.listed)
+            fresh_commands=0
             for c in commands:
+                signature=json.dumps(c,sort_keys=True,ensure_ascii=False)
+                if signature in command_signatures:
+                    result={"status":"duplicate_command_skipped"}
+                    context["observations"].append({"command":c,"result":result})
+                    continue
+                command_signatures.add(signature)
+                fresh_commands+=1
                 try: result=ws.retrieve(c)
                 except (ValueError,KeyError,TypeError) as e: result={"error":str(e)}
                 context["observations"].append({"command":c,"result":result})
+            progressed=(len(ws.seen)>new_evidence_before or len(ws.listed)>new_listed_before)
+            stagnation=0 if progressed else stagnation+1
+            if stagnation>=2 or (len(ws.seen)>=ws.budget and not progressed):
+                forced=True
+                context["observations"].append({"notice":"No new evidence in consecutive rounds; tool exploration is closed. Propose a grounded graph or abstain."})
         except (ValueError,KeyError,TypeError) as e:
             context["observations"].append({"error":str(e)})
-    if graph is None: return {"status":"incomplete","trace":ws.trace}
+    if graph is None: return {"status":"incomplete","construction_ids":sorted(ws.seen),"trace":ws.trace,"reason":"No valid grounded graph before budget or stagnation stop"}
     # Hold out items from construction; review does not reuse construction items.
     held=[]
-    for k in sorted({k for t in graph["tasks"] for k in t["kcs"]}):
-        qs=[q for q in sorted(ws.by_kc[k]) if q not in ws.seen and q not in held]
-        held.extend(qs[:2])
+    # Balance held-out evidence across cognitive constructs rather than only KC IDs.
+    for c in graph["competencies"]:
+        relevant={k for t in graph["tasks"] if t["competency"]==c["id"] for k in t["kcs"]}
+        for k in sorted(relevant):
+            qs=[q for q in sorted(ws.by_kc[k]) if q not in ws.seen and q not in held]
+            held.extend(qs[:2])
     evidence=[{"id":q,"kcs":sorted(ws.mapping[q]),"item":ws.items[q]} for q in held]
     review=policy.request("Review proposed cognitive constructs using only held-out items. Return JSON reviews: one per competency, fields id, verdict (supported, uncertain, rejected), evidence_ids, rationale. Distinguish task demand from mastery. Do not claim visual evidence from unseen images. Unsupported or absent evidence must be uncertain or rejected.",{"graph":graph,"heldout":evidence})
     ws.trace.append({"phase":"review","response":review})
@@ -133,6 +162,11 @@ def run(ws, policy, max_calls):
         if not {c["id"] for c in candidate["competencies"]}<={c["id"] for c in graph["competencies"]}: raise ValueError("New competency in revision")
         final=candidate
     except (ValueError,KeyError,TypeError): pass
+    # SUPPORTS edges are model hypotheses until independently verified; quarantine them.
+    if final is not None:
+        proposed=final.pop("supports",[])
+        final["hypothesized_supports"]=proposed
+        final["supports"]=[]
     return {"status":"revised_unvalidated" if final else "reviewed_no_valid_revision","initial_graph":graph,"graph":final,"reviews":valid,"heldout_ids":held,"construction_ids":sorted(ws.seen),"trace":ws.trace}
 
 def main():
