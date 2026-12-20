@@ -25,7 +25,9 @@ def main():
     p.add_argument("--max-nodes",type=int,default=200)
     p.add_argument("--device",default="cuda")
     p.add_argument("--out",type=Path,default=Path("artifacts/agent_audit"))
+    p.add_argument("--min-unmastered",type=int,default=1,help="Development audit: minimum initially unmet target KCs")
     a=p.parse_args()
+    if a.min_unmastered<1: p.error("--min-unmastered must be positive")
     root=a.processed/"data"
     g=root/"graph/ability_graph_v2"
     kc=g/"direct_node_relations_v1_4/kc/preprocessed_v1/kc_graph_preprocessed_v1.json"
@@ -53,11 +55,25 @@ def main():
         from src.environment.task_loader import load_tasks
         tasks=load_tasks(a.kt_root,a.lpr_root/"artifacts/tasks/v2_qdkt_window","lpr_valid")
         seen=set()
+        skipped={"undiagnosable":0,"fully_mastered":0,"below_min_unmastered":0}
         for t in tasks:
             if t.student_id in seen: continue
             goal=Goal(tuple("KC:"+str(k) for k in t.targets),10)
             prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i) for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
             prob,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
+            values=[state.get(k) for k in goal.targets]
+            import math
+            if any(v is None or not math.isfinite(v) for v in values):
+                skipped["undiagnosable"]+=1
+                continue
+            unmet=sum(v<.5 for v in values)
+            if unmet==0:
+                skipped["fully_mastered"]+=1
+                continue
+            if unmet<a.min_unmastered:
+                skipped["below_min_unmastered"]+=1
+                continue
+            print(f"Selected {t.task_id}: {unmet}/{len(values)} initially unmet targets",flush=True)
             n=len(seen)+1
             if a.rollout:
                 from .task_rollout import rollout
@@ -89,7 +105,8 @@ def main():
             save(f"learner_{n}.json",learner,trace)
             seen.add(t.student_id)
             if len(seen)>=a.students: break
-        print(f"Saved {len(seen)} locked task graph pairs to {a.out}")
+        (a.out/"selection_summary.json").write_text(json.dumps({"selected":len(seen),"requested":a.students,"skipped_scanned_windows":skipped,"min_unmastered":a.min_unmastered,"threshold":.5},indent=2),encoding="utf-8")
+        print(f"Saved {len(seen)} locked task graph pairs to {a.out}; skipped scanned windows: {skipped}")
         return
     goal=Goal((a.target,),10)
     graph,trace=construct_staged(index,goal,policy,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
