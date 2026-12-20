@@ -55,14 +55,14 @@ def main():
             if t.student_id in seen: continue
             goal=Goal(tuple("KC:"+str(k) for k in t.targets),10)
             prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i) for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
-            _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
+            prob,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
             n=len(seen)+1
             if a.task_first:
                 from dataclasses import asdict
                 from .task_agent import construct_tasks, construct_needs, materialize
                 from .kt_bridge import eligible_questions
                 task_plan,goal_trace=construct_tasks(index,goal,policy,metadata,a.max_calls)
-                needs,learner_trace=construct_needs(index,task_plan,policy,prefix,len(prefix),state,eligible_questions(adapter),metadata,a.max_calls)
+                needs,learner_trace=construct_needs(index,task_plan,policy,prefix,len(prefix),state,eligible_questions(adapter),metadata,a.max_calls,probabilities={"Q:"+str(q):float(prob[0,i]) for q,i in adapter.mapping.items() if q in adapter.eligible})
                 graph=materialize(index,task_plan,[],max_nodes=a.max_nodes)
                 learner=materialize(index,task_plan,needs,prefix,len(prefix),a.max_nodes)
                 save(f"goal_{n}.json",graph,goal_trace)
