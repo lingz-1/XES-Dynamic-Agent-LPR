@@ -310,8 +310,14 @@ def run(ws, policy, max_calls):
     validation_errors=[]
     for _ in range(max_calls):
         if forced:
-            context["instruction"]="Tool exploration is closed. Return a graph now using inspected evidence only; do not return commands. If coverage is impossible, return graph:null."
-        raw=policy.request(RULES,context)
+            context["instruction"]="Tool exploration is closed. Return a graph now using inspected evidence only; do not return commands. If no grounded task can be justified, return graph:null."
+        try:
+            raw=policy.request(RULES,context)
+        except (ValueError,KeyError,TypeError) as exc:
+            validation_errors.append("construction_request: "+str(exc))
+            ws.trace.append({"phase":"construction_request_failed","error":str(exc)})
+            context["validation_feedback"]={"error":str(exc),"instruction":"Return exactly one JSON object, no additional text or second object."}
+            continue
         ws.trace.append({"phase":"construct","response":raw})
         try:
             if "graph" in raw:
@@ -363,7 +369,12 @@ def run(ws, policy, max_calls):
             qs=[q for q in sorted(ws.by_kc[k]) if q not in ws.seen and q not in held]
             held.extend(qs[:2])
     evidence=[{"id":q,"kcs":sorted(ws.mapping[q]),"item":ws.items[q]} for q in held]
-    review=policy.request("Review proposed cognitive constructs using only held-out items. Return JSON reviews: one per competency, fields id, verdict (supported, uncertain, rejected), evidence_ids, rationale. Distinguish task demand from mastery. Do not claim visual evidence from unseen images. Unsupported or absent evidence must be uncertain or rejected.",{"graph":graph,"heldout":evidence})
+    try:
+        review=policy.request("Review proposed cognitive constructs using only held-out items. Return exactly one JSON object with reviews: one per competency, fields id, verdict (supported, uncertain, rejected), evidence_ids, rationale. Distinguish task demand from mastery. Do not claim visual evidence from unseen images. Unsupported or absent evidence must be uncertain or rejected.",{"graph":graph,"heldout":evidence})
+    except (ValueError,KeyError,TypeError) as exc:
+        validation_errors.append("review_request: "+str(exc))
+        ws.trace.append({"phase":"review_request_failed","error":str(exc)})
+        review={"reviews":[]}
     ws.trace.append({"phase":"review","response":review})
     reviews=review.get("reviews",[]) if isinstance(review,dict) else []
     if not isinstance(reviews,list): reviews=[]
@@ -375,7 +386,12 @@ def run(ws, policy, max_calls):
         if verdict=="supported" and not ids: continue
         valid[cid]=row
     # Revision may remove or refine constructs, but cannot invent evidence.
-    revised=policy.request("Revise the graph in response to the independent review. Return JSON graph in the same schema. Use only existing question IDs in the original graph. Do not add new competency IDs or assert that revised definitions were independently validated. Partial target coverage is permitted; never invent evidence to fill gaps. If no defensible grounded graph exists return {\\\"graph\\\":null}.",{"graph":graph,"reviews":valid})
+    try:
+        revised=policy.request("Revise the graph in response to the independent review. Return exactly one JSON object with a graph field in the same schema. Use only existing question IDs in the original graph. Do not add new competency IDs or assert that revised definitions were independently validated. Partial target coverage is permitted; never invent evidence to fill gaps. If no defensible grounded graph exists return a single object with graph set to null.",{"graph":graph,"reviews":valid})
+    except (ValueError,KeyError,TypeError) as exc:
+        validation_errors.append("revision_request: "+str(exc))
+        ws.trace.append({"phase":"revision_request_failed","error":str(exc)})
+        revised={"graph":None}
     ws.trace.append({"phase":"revise","response":revised})
     final=None
     try:
@@ -385,11 +401,15 @@ def run(ws, policy, max_calls):
     except (ValueError,KeyError,TypeError,AttributeError) as exc:
         validation_errors.append("revision: "+str(exc))
     # SUPPORTS edges are model hypotheses until independently verified; quarantine them.
+    if final is None:
+        # Preserve the previously grounded graph, but never label it reviewed or revised.
+        final=dict(graph)
+        final["revision_status"]="failed_initial_graph_preserved"
     if final is not None:
         proposed=final.pop("supports",[])
         final["hypothesized_supports"]=proposed
         final["supports"]=[]
-    return {"status":"revised_unvalidated" if final else "reviewed_no_valid_revision","initial_graph":graph,"graph":final,"validation_errors":validation_errors,"reviews":valid,"heldout_ids":held,"construction_ids":sorted(ws.seen),"trace":ws.trace}
+    return {"status":"revised_unvalidated" if final.get("revision_status") is None else "initial_graph_only_unvalidated","initial_graph":graph,"graph":final,"validation_errors":validation_errors,"reviews":valid,"heldout_ids":held,"construction_ids":sorted(ws.seen),"trace":ws.trace}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
