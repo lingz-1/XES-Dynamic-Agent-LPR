@@ -62,6 +62,65 @@ def partition_focus_targets(graph, targets, max_focus, max_subgraphs):
     return groups,sorted(remaining)
 
 
+
+def audit_merge_candidates(competencies, tasks, hypotheses):
+    """Flag duplicates and unsupported graph structure; do not assert equivalence."""
+    def norm(value):
+        return " ".join(str(value).casefold().split())
+    by_name=defaultdict(list)
+    by_operations=defaultdict(list)
+    for c in competencies:
+        by_name[norm(c["name"])].append(c["id"])
+        operations=tuple(sorted(norm(op) for op in c["operations"]))
+        if operations:
+            by_operations[operations].append(c["id"])
+    duplicate_candidates=[]
+    for key, ids in sorted(by_name.items()):
+        if len(ids)>1:
+            duplicate_candidates.append({"type":"same_name","ids":ids,"key":key})
+    for key, ids in sorted(by_operations.items()):
+        if len(ids)>1:
+            duplicate_candidates.append({"type":"same_operations","ids":ids,"key":list(key)})
+    by_task=defaultdict(list)
+    for t in tasks:
+        signature=(norm(t["requirement"]),tuple(sorted(t["kcs"])))
+        by_task[signature].append(t["id"])
+    for key,ids in sorted(by_task.items()):
+        if len(ids)>1:
+            duplicate_candidates.append({"type":"same_task_requirement_and_kcs","ids":ids,"key":list(key)})
+    task_ids={t["id"] for t in tasks}
+    adjacency=defaultdict(set)
+    invalid_edges=[]
+    for e in hypotheses:
+        source,target=e.get("source"),e.get("target")
+        if source not in task_ids or target not in task_ids or source==target:
+            invalid_edges.append(e)
+        else:
+            adjacency[source].add(target)
+    # DFS identifies cycles in proposed edges, which are never promoted automatically.
+    colors={}
+    cycles=[]
+    path=[]
+    def visit(node):
+        colors[node]=1
+        path.append(node)
+        for nxt in sorted(adjacency[node]):
+            if colors.get(nxt)==1:
+                cycles.append(path[path.index(nxt):]+[nxt])
+            elif colors.get(nxt,0)==0:
+                visit(nxt)
+        path.pop()
+        colors[node]=2
+    for node in sorted(task_ids):
+        if colors.get(node,0)==0:
+            visit(node)
+    return {"duplicate_candidates":duplicate_candidates,
+            "invalid_hypothesized_edges":invalid_edges,
+            "hypothesized_cycles":cycles,
+            "interpretation":"Candidates require evidence-based review; no automatic semantic merges or edge acceptance."}
+
+
+
 def merge_local_graphs(reports, all_targets):
     """Collision-free union; semantic equivalence is NOT assumed or auto-merged."""
     competencies=[]
@@ -92,8 +151,10 @@ def merge_local_graphs(reports, all_targets):
     covered=set()
     for task in tasks:
         covered.update(set(task["kcs"])&set(all_targets))
+    audit=audit_merge_candidates(competencies,tasks,hypotheses)
     return {"competencies":competencies,"tasks":tasks,"supports":[],
             "hypothesized_supports":hypotheses,"origins":origins,
+            "merge_audit":audit,
             "coverage":{"covered_targets":sorted(covered),
                         "uncovered_targets":sorted(set(all_targets)-covered),
                         "ratio":len(covered)/len(all_targets)},
@@ -265,7 +326,8 @@ def run(ws, policy, max_calls):
     evidence=[{"id":q,"kcs":sorted(ws.mapping[q]),"item":ws.items[q]} for q in held]
     review=policy.request("Review proposed cognitive constructs using only held-out items. Return JSON reviews: one per competency, fields id, verdict (supported, uncertain, rejected), evidence_ids, rationale. Distinguish task demand from mastery. Do not claim visual evidence from unseen images. Unsupported or absent evidence must be uncertain or rejected.",{"graph":graph,"heldout":evidence})
     ws.trace.append({"phase":"review","response":review})
-    reviews=review.get("reviews",[])
+    reviews=review.get("reviews",[]) if isinstance(review,dict) else []
+    if not isinstance(reviews,list): reviews=[]
     valid={}
     for row in reviews:
         if not isinstance(row,dict): continue
@@ -281,7 +343,7 @@ def run(ws, policy, max_calls):
         candidate=ws.validate(revised["graph"],ws.seen)
         if not {c["id"] for c in candidate["competencies"]}<={c["id"] for c in graph["competencies"]}: raise ValueError("New competency in revision")
         final=candidate
-    except (ValueError,KeyError,TypeError) as exc:
+    except (ValueError,KeyError,TypeError,AttributeError) as exc:
         validation_errors.append("revision: "+str(exc))
     # SUPPORTS edges are model hypotheses until independently verified; quarantine them.
     if final is not None:
@@ -340,7 +402,7 @@ def main():
                 "sha256":{str(path):digest(path) for path in (kc,mp,ip)},
                 "limitations":["Text-only API; image content not inspected.",
                                "Model review is not human validation.",
-                               "Merged nodes are namespaced only; no semantic deduplication or cross-subgraph relation validation.",
+                               "Merged nodes are namespaced only; duplicate candidates and support cycles are audit flags, not verified equivalences or dependencies.",
                                "No learning outcome is evaluated by this construction audit."]}
         output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
