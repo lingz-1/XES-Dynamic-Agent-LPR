@@ -23,9 +23,11 @@ def attach_competencies(index, directory):
             edges.append(Edge(e["source"], e["target"], Relation.SUPPORTS,
                               "kc_task_evidence:" + e["grade"]))
         elif relation == "REQUIRES_ABILITY_EVIDENCE":
-            # Preserve judgment rather than silently treating every annotation as positive.
-            # Only explicit positive judgments may enter the decision graph.
-            continue
+            if e['judgment'] not in ('supports', 'possible'):
+                raise ValueError('Unknown evidence judgment')
+            if e['judgment'] == 'supports':
+                edges.append(Edge(e['source'], e['target'], Relation.REQUIRES,
+                                  'direct_task_evidence:supports'))
     return GraphIndex(nodes, edges)
 
 def direct_evidence(directory):
