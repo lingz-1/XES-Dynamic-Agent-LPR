@@ -17,6 +17,7 @@ def main():
     for name in ("processed","kt-root","lpr-root"):
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--target",help="Explicit competency ID; omit to list competencies")
+    p.add_argument("--locked",action="store_true",help="Use original locked KC goals")
     p.add_argument("--students",type=int,default=2)
     p.add_argument("--max-calls",type=int,default=8)
     p.add_argument("--max-nodes",type=int,default=200)
@@ -29,12 +30,12 @@ def main():
     comp=g/"lpr_graph_v0.3_queryable"
     index=attach_competencies(load_xes_graph(kc,root/"questions/question_kc.json",root/"questions/items.jsonl"),comp)
     metadata=load_metadata(kc,comp)
-    if not a.target:
+    if not a.target and not a.locked:
         for n in index.nodes.values():
             if n.kind==Kind.COMPETENCY:
                 print(n.id,metadata.get(n.id,{}).get("name",""))
         return
-    if index.nodes[a.target].kind!=Kind.COMPETENCY or a.students<1:
+    if (not a.locked and index.nodes[a.target].kind!=Kind.COMPETENCY) or a.students<1:
         p.error("competency target and positive student count required")
     policy=api_policy()
     a.out.mkdir(parents=True,exist_ok=True)
@@ -43,6 +44,25 @@ def main():
         payload={"nodes":[dict(asdict(n),metadata=metadata.get(n.id,{})) for n in graph.nodes],
                  "edges":[asdict(e) for e in graph.edges],"evidence":[asdict(o) for o in graph.evidence],"trace":trace}
         (a.out/name).write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding="utf-8")
+    if a.locked:
+        adapter=load_qdkt(a.lpr_root,a.kt_root,a.device)
+        from src.environment.task_loader import load_tasks
+        tasks=load_tasks(a.kt_root,a.lpr_root/"artifacts/tasks/v2_qdkt_window","lpr_valid")
+        seen=set()
+        for t in tasks:
+            if t.student_id in seen: continue
+            goal=Goal(tuple("KC:"+str(k) for k in t.targets),10)
+            prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i) for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
+            _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
+            graph,trace=construct_staged(index,goal,policy,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
+            n=len(seen)+1
+            save(f"goal_{n}.json",graph,trace)
+            learner,trace=construct_staged(index,goal,policy,prefix,len(prefix),state,metadata=metadata,phase="learner",base=graph,max_nodes=a.max_nodes,max_calls=a.max_calls)
+            save(f"learner_{n}.json",learner,trace)
+            seen.add(t.student_id)
+            if len(seen)>=a.students: break
+        print(f"Saved {len(seen)} locked task graph pairs to {a.out}")
+        return
     goal=Goal((a.target,),10)
     graph,trace=construct_staged(index,goal,policy,max_nodes=a.max_nodes,max_calls=a.max_calls,metadata=metadata)
     save("goal.json",graph,trace)
