@@ -7,6 +7,10 @@ from .schema import Relation, Kind
 
 def rollout(index,adapter,goal,policy,metadata,history,cutoff,max_nodes=200,max_calls=4,seed=42):
     import random
+    from time import monotonic
+    from tqdm import tqdm
+    started=monotonic()
+    print('Stage: constructing goal tasks...',flush=True)
     from dataclasses import asdict
     rng=random.Random(seed)
     tasks,goal_trace=construct_tasks(index,goal,policy,metadata,max_calls)
@@ -18,16 +22,18 @@ def rollout(index,adapter,goal,policy,metadata,history,cutoff,max_nodes=200,max_
         if e.relation==Relation.ASSESSES: tags.setdefault(e.source,set()).add(e.target)
     steps=[]
     initial=None
-    for step in range(goal.budget):
+    for step in tqdm(range(goal.budget),desc='Learning path',unit='step',dynamic_ncols=True):
         p,kc=snapshot(adapter,state)
         if initial is None: initial=dict(kc)
         values=p[0].cpu().tolist()
         probs={"Q:"+str(q):values[i] for q,i in adapter.mapping.items() if q in adapter.eligible}
+        tqdm.write(f'Step {step+1}/{goal.budget}: updating task graph (elapsed {monotonic()-started:.1f}s)')
         graph=controller.update(history,cutoff+step,kc,probs)
         selected={n.id for n in graph.nodes if n.kind==Kind.QUESTION}
         options=[(n,q) for n in controller.needs for q in n["candidate_questions"] if q in selected]
         if not options: raise ValueError("No executable task actions")
         need,q=options[0]
+        tqdm.write(f'Task {need["task_id"]} | {need["kind"]} | candidates={len(selected)} | refreshes={len(controller.trace)} | elapsed={monotonic()-started:.1f}s')
         response=int(rng.random()<probs[q])
         state=adapter.advance(state,raw_id(q,"Q:"),response)
         history.append(Interaction(q,tuple(sorted(tags.get(q,()))),bool(response),cutoff+step))
