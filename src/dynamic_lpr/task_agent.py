@@ -30,7 +30,9 @@ def construct_tasks(index,goal,policy,metadata,max_calls=4):
 
 def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_calls=4,probabilities=None):
     from dataclasses import asdict
-    context={"tasks":[asdict(t) for t in tasks],"evidence":{}}
+    context={"tasks":[asdict(t) for t in tasks],"evidence":{},"allowed_anchors":{}}
+    for t in tasks:
+        context["allowed_anchors"][t.id]={"knowledge_support":sorted(set(t.targets)|{e.source for k in t.targets for e in index.incoming[k] if e.relation==Relation.PREREQUISITE_OF}),"cognitive_practice":list(t.competencies),"diagnosis":list(t.competencies)}
     for t in tasks:
         ev=task_evidence(index,t,history,cutoff,kt)
         for k in t.targets:
@@ -44,7 +46,7 @@ def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_c
     context["names"]={k:metadata.get(k,{}).get("name",k) for k in ids}
     trace=[]
     for _ in range(max_calls):
-        raw=policy.request("Return JSON needs: array of task_id, kind, anchors, priority (integer 1-3, 3 highest), rationale. Kinds: knowledge_support (target or listed prerequisite KC), cognitive_practice (task competency with observed difficulty), diagnosis (task competency with insufficient or conflicting evidence). Do not infer competency mastery. KT is a knowledge proxy. Activate only justified needs; distinguish missing evidence from low performance. At least one need is required.",context)
+        raw=policy.request("Return JSON needs: array of task_id, kind, anchors, priority (integer 1-3, 3 highest), rationale. Kinds: knowledge_support (target or listed prerequisite KC), cognitive_practice (task competency with observed difficulty), diagnosis (task competency with insufficient or conflicting evidence). Do not infer competency mastery. KT is a knowledge proxy. Activate only justified needs; distinguish missing evidence from low performance. At least one need is required. For each need use ONLY allowed_anchors[task_id][kind]. Never use a competency from another task or a KC as a cognitive anchor. If validation_error exists, correct the indicated task or omit that invalid need.",context)
         trace.append(raw)
         try:
             needs=activate(index,tasks,raw["needs"],history,cutoff,kt,eligible)
@@ -56,7 +58,9 @@ def construct_needs(index,tasks,policy,history,cutoff,kt,eligible,metadata,max_c
         except (ValueError,KeyError,TypeError) as exc:
             context["validation_error"]=str(exc)
             context["previous"]=raw
-    raise ValueError("Learner need validation failed: "+str(context.get("validation_error")))
+    error=ValueError("Learner need validation failed: "+str(context.get("validation_error")))
+    error.agent_trace=trace
+    raise error
 
 def materialize(index,tasks,needs,history=(),cutoff=0,max_nodes=200,max_questions=50):
     keep={k for t in tasks for k in t.targets+t.competencies}
