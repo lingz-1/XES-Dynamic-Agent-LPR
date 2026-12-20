@@ -138,7 +138,12 @@ def run(ws, policy, max_calls):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--processed",type=Path,required=True)
-    p.add_argument("--targets",nargs="+",required=True)
+    p.add_argument("--targets",nargs="+",help="Optional manual debugging targets")
+    p.add_argument("--kt-root",type=Path)
+    p.add_argument("--lpr-root",type=Path)
+    p.add_argument("--device",default="cuda")
+    p.add_argument("--students",type=int,default=3)
+    p.add_argument("--min-unmastered",type=int,default=1)
     p.add_argument("--max-calls",type=int,default=20)
     p.add_argument("--max-questions",type=int,default=40)
     p.add_argument("--out",type=Path,default=Path("artifacts/competency_discovery/graph.json"))
@@ -153,10 +158,56 @@ def main():
             item=json.loads(line); q=str(item["question_id"])
             if q in items: raise ValueError("Duplicate question "+q)
             items[q]=item
-    ws=Workspace(load(kc),load(mp),items,[k if k.startswith("KC:") else "KC:"+k for k in a.targets],a.max_questions)
-    report=run(ws,api_policy(),a.max_calls)
-    report.update({"targets":sorted(ws.targets),"sha256":{str(p):digest(p) for p in (kc,mp,ip)},"limitations":["Text-only API; image content not inspected.","Model review is not human validation.","Held-out review is not evidence of learning effect."]})
-    a.out.parent.mkdir(parents=True,exist_ok=True)
-    a.out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
-    print(report["status"],a.out)
+    graph=load(kc); mapping=load(mp)
+    policy=api_policy()
+    def execute(targets, full_targets, output, task_id=None, initial_state=None):
+        ws=Workspace(graph,mapping,items,targets,a.max_questions)
+        report=run(ws,policy,a.max_calls)
+        report.update({"targets":sorted(ws.targets),"evaluation_targets":list(full_targets),
+                       "task_id":task_id,"initial_target_kt":initial_state,
+                       "sha256":{str(p):digest(p) for p in (kc,mp,ip)},
+                       "limitations":["Text-only API; image content not inspected.",
+                                      "Model review is not human validation.",
+                                      "No learning outcome is evaluated by this construction audit."]})
+        output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+        print(report["status"],output,flush=True)
+    if a.targets:
+        targets=[k if k.startswith("KC:") else "KC:"+k for k in a.targets]
+        execute(targets,targets,a.out)
+        return
+    if not a.kt_root or not a.lpr_root:
+        p.error("--kt-root and --lpr-root required for locked task mode")
+    if a.students<1 or a.min_unmastered<1:
+        p.error("Positive student and unmet-target counts required")
+    import math
+    from ..kt_bridge import load_qdkt, initialize, snapshot
+    from ..history import Interaction
+    adapter=load_qdkt(a.lpr_root,a.kt_root,a.device)
+    from src.environment.task_loader import load_tasks
+    tasks=load_tasks(a.kt_root,a.lpr_root/"artifacts/tasks/v2_qdkt_window","lpr_valid")
+    seen=set(); selected=[]; skipped={"undiagnosable":0,"below_min_unmastered":0}
+    for t in tasks:
+        if t.student_id in seen: continue
+        full=tuple(dict.fromkeys("KC:"+str(k) for k in t.targets))
+        prefix=tuple(Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i)
+                     for i,(q,ks,y) in enumerate(zip(t.questions,t.concepts,t.responses)))
+        _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
+        values={k:state.get(k) for k in full}
+        if any(v is None or not math.isfinite(v) for v in values.values()):
+            skipped["undiagnosable"]+=1
+            continue
+        unmet=[k for k,v in values.items() if v<.5]
+        if len(unmet)<a.min_unmastered:
+            skipped["below_min_unmastered"]+=1
+            continue
+        output=a.out.parent/(a.out.stem+"_"+str(len(selected)+1)+".json")
+        execute(unmet,full,output,t.task_id,{k:float(v) for k,v in values.items()})
+        selected.append({"task_id":t.task_id,"unmet":unmet,"evaluation_targets":full,"output":str(output)})
+        seen.add(t.student_id)
+        if len(selected)>=a.students: break
+    summary=a.out.parent/"discovery_selection.json"
+    summary.parent.mkdir(parents=True,exist_ok=True)
+    summary.write_text(json.dumps({"selected":selected,"requested":a.students,"skipped":skipped,"threshold":.5,"split":"lpr_valid"},ensure_ascii=False,indent=2),encoding="utf-8")
+    print("Selected",len(selected),"tasks;",summary)
 if __name__=="__main__": main()
