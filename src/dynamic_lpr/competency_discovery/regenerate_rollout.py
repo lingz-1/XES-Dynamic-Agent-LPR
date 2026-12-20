@@ -81,7 +81,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         proposal=plan(current,epoch_feedback,budget=len(epoch_actions)+1,
                       replan_every=replan_every,mode="dynamic_task",
                       fixed_prefix=epoch_actions,
-                      allowed_questions=eligible-used)
+                      allowed_questions=(eligible-used)|set(epoch_actions))
         # The planner's prefix must stay eligible within its own epoch.
         # Previously executed epoch actions are allowed ONLY as locked prefix.
         # Re-evaluate with the current epoch's candidate set below.
