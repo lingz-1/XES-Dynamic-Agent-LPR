@@ -1,6 +1,7 @@
 """Live graph-agent audit without PPO or simulated learning."""
 import argparse
 import json
+import time
 from pathlib import Path
 from .adapters import load_xes_graph
 from .competency import attach_competencies
@@ -18,7 +19,7 @@ def main():
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--target",help="Explicit competency ID; omit to list competencies")
     p.add_argument("--students",type=int,default=2)
-    p.add_argument("--max-calls",type=int,default=30)
+    p.add_argument("--max-calls",type=int,default=8)
     p.add_argument("--max-nodes",type=int,default=200)
     p.add_argument("--device",default="cuda")
     p.add_argument("--out",type=Path,default=Path("artifacts/agent_audit"))
@@ -38,8 +39,10 @@ def main():
         p.error("competency target and positive student count required")
     policy=api_policy()
     def live(ctx):
+        start=time.perf_counter()
+        print(ctx["phase"],"round",ctx["round"],"requesting API...",flush=True)
         command=policy(ctx)
-        print(ctx["phase"],len(ctx["trace"])+1,command["op"],flush=True)
+        print(ctx["phase"],"round",ctx["round"],[c["op"] for c in command.get("commands",[command])],f"{time.perf_counter()-start:.2f}s",flush=True)
         return command
     a.out.mkdir(parents=True,exist_ok=True)
     def save(name,graph,trace):
