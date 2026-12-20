@@ -17,7 +17,22 @@ def construct_tasks(index,goal,policy,metadata,max_calls=4):
         raw=policy.request("Return JSON tasks: array of objects targets, competencies, purpose. Cover every target. Each competency must be directly supported by every target in its task. Group only meaningful common cognitive requirements. Use empty competencies for knowledge-only tasks. Never invent IDs.",context)
         trace.append(raw)
         try:
-            tasks=goal_tasks(index,targets,raw["tasks"])
+            repaired=[]
+            for item in raw["tasks"]:
+                ks=set(item["targets"])
+                if not ks or not ks<=targets: raise ValueError("Invalid task targets")
+                cs=set(item.get("competencies",[]))
+                if not cs<=ids-targets: raise ValueError("Unknown competency")
+                groups={}
+                for k in sorted(ks):
+                    supported=tuple(sorted(cs.intersection(links[k])))
+                    groups.setdefault(supported,[]).append(k)
+                for supported,group in groups.items():
+                    for part in ([group] if supported else [[k] for k in group]):
+                        repaired.append({"targets":part,"competencies":list(supported),
+                                         "purpose":item.get("purpose","") if set(part)==ks and set(supported)==cs else "Grounded subset of proposed task"})
+            tasks=goal_tasks(index,targets,repaired)
+            trace.append({"grounded_tasks":repaired})
             for t in tasks:
                 if any(c not in links[k] for k in t.targets for c in t.competencies):
                     raise ValueError("Task "+t.id+" has unsupported common competency")
