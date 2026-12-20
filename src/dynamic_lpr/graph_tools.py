@@ -3,7 +3,7 @@ from .schema import Kind, Relation
 from .subgraph import TaskGraph
 
 class Workspace:
-    def __init__(self, index, goal, history=(), cutoff=0, max_nodes=200):
+    def __init__(self, index, goal, history=(), cutoff=0, max_nodes=200, metadata=None):
         self.index = index
         self.targets = set(goal.targets)
         if not self.targets <= index.nodes.keys() or len(self.targets) > max_nodes:
@@ -11,6 +11,7 @@ class Workspace:
         self.keep = set(self.targets)
         self.history = tuple(o for o in history if o.step < cutoff)
         self.max_nodes = max_nodes
+        self.metadata = metadata or {}
 
     def neighbors(self, anchor, relation, offset=0, limit=30):
         if anchor not in self.keep or not 1 <= limit <= 100 or offset < 0:
@@ -19,7 +20,8 @@ class Workspace:
         edges = sorted((e for e in self.index.incoming[anchor] if e.relation == relation),
                        key=lambda e: (e.source, e.provenance))
         return [{"id": e.source, "kind": self.index.nodes[e.source].kind.value,
-                 "relation": e.relation.value, "provenance": e.provenance}
+                 "relation": e.relation.value, "provenance": e.provenance,
+                 "metadata": self.metadata.get(e.source, {})}
                 for e in edges[offset:offset+limit]]
 
     def expand(self, anchor, relation, ids):
@@ -48,13 +50,25 @@ class Workspace:
             raise ValueError("Pruning disconnects evidence")
         self.keep = proposed
 
-    def evidence(self, node):
+    def describe(self, node):
+        if node not in self.keep:
+            raise ValueError("Unknown workspace node")
+        return {"id": node, "kind": self.index.nodes[node].kind.value,
+                "metadata": self.metadata.get(node, {})}
+
+    def evidence(self, node, offset=0, limit=30):
         if node not in self.keep:
             raise ValueError("Unknown workspace node")
         qs = {e.source for e in self.index.incoming[node]
               if e.relation in (Relation.ASSESSES, Relation.REQUIRES)}
-        return [{"question": o.question, "correct": o.correct, "step": o.step}
-                for o in self.history if o.question in qs or node in getattr(o, "kcs", ())]
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError("Invalid evidence page")
+        records = [o for o in self.history if
+                   (node in getattr(o, "kcs", ()) if self.index.nodes[node].kind == Kind.KC
+                    else o.question in qs)]
+        return {"count": len(records), "errors": sum(not o.correct for o in records),
+                "records": [{"question": o.question, "correct": o.correct, "step": o.step}
+                            for o in records[offset:offset+limit]]}
 
     def graph(self):
         return TaskGraph(tuple(self.index.nodes[k] for k in sorted(self.keep)),
