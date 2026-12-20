@@ -62,7 +62,8 @@ def plan(report, feedback, budget=10, replan_every=2, mode="dynamic_task"):
                 if mode=="dynamic_task":
                     prereq=prerequisites.get(o["task_id"],set())
                     bonus=0.08*len(prereq&completed)-0.04*len(prereq-completed)
-                return score(o,state if mode.startswith("dynamic") else initial,covered)+bonus
+                task_novelty=0.06 if o["task_id"] not in completed else 0.0
+                return score(o,state if mode.startswith("dynamic") else initial,covered)+bonus+task_novelty
             ordered=sorted(available,key=lambda o:(-task_score(o),o["question_id"]))
             if mode=="static_task":
                 if frozen_order is None:
