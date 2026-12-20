@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from .task_agent import construct_needs, materialize
 from .task_evidence import rank_resources
+from .task_structure import activate
 
 @dataclass
 class TaskController:
@@ -47,15 +48,21 @@ class TaskController:
         if self.last_refresh is not None and cutoff-self.last_refresh>=self.min_refresh_interval and getattr(self,"pending_diagnosis",False) and "diagnostic_feedback" not in reasons:
             reasons.append("diagnostic_feedback")
         if reasons:
-            self.needs,raw=construct_needs(self.index,self.tasks,self.policy,history,cutoff,kt,
-                                            self.eligible,self.metadata,self.max_calls,probabilities)
+            try:
+                self.needs,raw=construct_needs(self.index,self.tasks,self.policy,history,cutoff,kt,
+                                                self.eligible,self.metadata,self.max_calls,probabilities)
+            except ValueError as exc:
+                if not self.needs: raise
+                self.trace.append({"cutoff":cutoff,"reasons":reasons,"crossed":crossed,"status":"fallback_previous_needs","error":str(exc),"agent":getattr(exc,"agent_trace",[])})
+                print(f'Graph refresh failed at {cutoff}: {exc}; retaining validated needs',flush=True)
+            else:
+                self.trace.append({"cutoff":cutoff,"reasons":reasons,"crossed":crossed,"status":"success","agent":raw})
+                print(f'Graph refresh at {cutoff}: {reasons}',flush=True)
             self.last_refresh=cutoff
             self.pending.clear()
             self.pending_diagnosis=False
-            print(f'Graph refresh at {cutoff}: {reasons}',flush=True)
-            self.trace.append({"cutoff":cutoff,"reasons":reasons,"crossed":crossed,"agent":raw})
-        else:
-            for n in self.needs:
-                n["candidate_questions"]=rank_resources(self.index,n,history,cutoff,probabilities)
+        self.needs=activate(self.index,self.tasks,self.needs,history,cutoff,kt,self.eligible)
+        for n in self.needs:
+            n["candidate_questions"]=rank_resources(self.index,n,history,cutoff,probabilities)
         self.last_kt=dict(kt)
         return materialize(self.index,self.tasks,self.needs,history,cutoff,self.max_nodes)
