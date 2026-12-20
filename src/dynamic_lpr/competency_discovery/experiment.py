@@ -201,7 +201,6 @@ def main():
             Interaction("Q:" + str(q), tuple("KC:" + str(k) for k in ks), bool(y), i)
             for i, (q, ks, y) in enumerate(zip(t.questions, history_kcs, t.responses))
         )
-                     for i,(q,ks,y) in enumerate(zip(t.questions,history_kcs,t.responses)))
         _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
         values={k:state.get(k) for k in full}
         if any(v is None or not math.isfinite(v) for v in values.values()):
