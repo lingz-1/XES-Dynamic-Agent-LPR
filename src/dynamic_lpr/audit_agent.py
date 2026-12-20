@@ -1,7 +1,6 @@
 """Live graph-agent audit without PPO or simulated learning."""
 import argparse
 import json
-import os
 from pathlib import Path
 from .adapters import load_xes_graph
 from .competency import attach_competencies
@@ -11,7 +10,7 @@ from .schema import Goal, Kind
 from .kt_bridge import load_qdkt, initialize, snapshot
 from .graph_agent import construct
 from .agent_rollout import seed_graph
-from .model_policy import ModelPolicy
+from .api_config import api_policy
 
 def main():
     p=argparse.ArgumentParser()
@@ -37,7 +36,7 @@ def main():
         return
     if index.nodes[a.target].kind!=Kind.COMPETENCY or a.students<1:
         p.error("competency target and positive student count required")
-    policy=ModelPolicy(os.environ.get("LPR_API_ENDPOINT","https://api.deepseek.com/chat/completions"),os.environ["LPR_API_MODEL"],os.environ["LPR_API_KEY"])
+    policy=api_policy()
     def live(ctx):
         command=policy(ctx)
         print(ctx["phase"],len(ctx["trace"])+1,command["op"],flush=True)
