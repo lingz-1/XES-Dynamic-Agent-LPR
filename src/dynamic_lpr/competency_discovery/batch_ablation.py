@@ -4,6 +4,7 @@ Example:
 python -m dynamic_lpr.competency_discovery.batch_ablation --reports artifacts/competency_discovery/graph_*.json --processed ../processed --kt-root ../kt-experiment --lpr-root ../XES-LPR-reproduce --budget 20 --seeds 42 43 44
 """
 import argparse
+import glob
 import json
 import subprocess
 import sys
@@ -33,7 +34,13 @@ def main():
     a=p.parse_args()
     a.out_dir.mkdir(parents=True,exist_ok=True)
     rows=[]
-    for report in a.reports:
+    expanded=[]
+    for pattern in a.reports:
+        expanded.extend(Path(p) for p in sorted(glob.glob(str(pattern))))
+    reports=[p for p in dict.fromkeys(expanded) if p.is_file() and p.stem.rsplit("_",1)[-1].isdigit()]
+    if not reports:
+        p.error("No numbered student reports found (expected graph_1.json, graph_2.json, ...)")
+    for report in reports:
         data=json.loads(report.read_text(encoding="utf-8"))
         if not data.get("task_id") or not data.get("evaluation_targets"):
             print("SKIP report without locked task:",report,flush=True)
