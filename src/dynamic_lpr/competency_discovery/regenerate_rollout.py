@@ -83,7 +83,13 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     generations=0
     attempted=0
     fallback_steps=0
+    stop_reason="budget_reached"
     for step in range(budget):
+        # Stop before any further Agent/API work once every locked goal reaches Ep threshold.
+        _,now_state=snapshot(adapter,state)
+        if all(float(now_state[k])>=0.5 for k in targets):
+            stop_reason="all_targets_mastered"
+            break
         remaining={str(item["question_id"]) for row in current["resource_plan"]["candidates"]
                    for item in row["resources"]} & (eligible-used)
         periodic=step>0 and step%replan_every==0
@@ -139,14 +145,15 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         state=adapter.advance(state,q,response)
         _,after=snapshot(adapter,state)
         used.add(q)
+        after_targets={k:float(after[k]) for k in targets}
         if not is_fallback:
             epoch_actions.append(q)
-            epoch_feedback.append({k:float(after[k]) for k in targets})
+            epoch_feedback.append(after_targets)
         history.append({"step":step+1,"question_id":q,"task_id":action["task_id"],
                         "generation":generations,"catalog_fallback":is_fallback,
                         "predicted_probability":prob,
                         "simulated_response":response,
-                        "target_state_after":epoch_feedback[-1]})
+                        "target_state_after":after_targets})
     _,final=snapshot(adapter,state)
     def ep(values):
         return sum(float(values[k])>=0.5 for k in targets)/len(targets)
@@ -154,7 +161,8 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             "task_id":str(task.task_id),"evaluation_targets":targets,
             "initial_ep":ep(initial),"final_ep":ep(final),
             "delta_ep":ep(final)-ep(initial),"steps_executed":len(history),
-            "fixed_budget":budget,"catalog_fallback_steps":fallback_steps,
+            "max_budget":budget,"stop_reason":stop_reason,
+            "catalog_fallback_steps":fallback_steps,
             "feedback_rule":feedback_rule,"seed":seed,"trigger":trigger,
             "policy_mode":policy_mode,"candidate_source":current.get("candidate_source","agent_task_evidence"),
             "focus_threshold":focus_threshold,"attempted_regenerations":attempted,
