@@ -419,6 +419,7 @@ def main():
     p.add_argument("--lpr-root",type=Path)
     p.add_argument("--device",default="cuda")
     p.add_argument("--students",type=int,default=3)
+    p.add_argument("--task-id",help="Regenerate a specific locked task into --out; do not change its evaluation targets")
     p.add_argument("--min-unmastered",type=int,default=1)
     p.add_argument("--max-calls",type=int,default=20)
     p.add_argument("--max-questions",type=int,default=40)
@@ -468,6 +469,8 @@ def main():
         output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
         print(report["status"],output,"subgraphs",len(groups),flush=True)
+        if not merged["tasks"] or not resource_plan["unique_questions"]:
+            raise RuntimeError(f"No usable grounded Agent tasks for {task_id}; report saved to {output}. Inspect subgraphs and validation_errors; do not run Agent ablations.")
     if a.targets:
         targets=[k if k.startswith("KC:") else "KC:"+k for k in a.targets]
         execute(targets,targets,a.out)
@@ -506,7 +509,9 @@ def main():
         if len(unmet)<a.min_unmastered:
             skipped["below_min_unmastered"]+=1
             continue
-        output=a.out.parent/(a.out.stem+"_"+str(len(selected)+1)+".json")
+        if a.task_id and str(t.task_id)!=a.task_id:
+            continue
+        output=a.out if a.task_id else a.out.parent/(a.out.stem+"_"+str(len(selected)+1)+".json")
         execute(unmet,full,output,t.task_id,{k:float(v) for k,v in values.items()})
         selected.append({"task_id":t.task_id,"unmet":unmet,"focus_groups":partition_focus_targets(graph,unmet,a.max_focus_kcs,a.max_subgraphs)[0],"evaluation_targets":full,"output":str(output)})
         seen.add(t.student_id)
@@ -514,5 +519,7 @@ def main():
     summary=a.out.parent/"discovery_selection.json"
     summary.parent.mkdir(parents=True,exist_ok=True)
     summary.write_text(json.dumps({"selected":selected,"requested":a.students,"skipped":skipped,"threshold":.5,"split":"lpr_valid"},ensure_ascii=False,indent=2),encoding="utf-8")
+    if a.task_id and not selected:
+        raise RuntimeError(f"Task {a.task_id} not selected; check locked split, min-unmastered, and student filtering")
     print("Selected",len(selected),"tasks;",summary)
 if __name__=="__main__": main()
