@@ -73,8 +73,8 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     if any(k not in initial for k in targets):
         raise ValueError("Missing diagnostic target")
     eligible={str(q) for q in adapter.eligible}&{str(q) for q in adapter.mapping}
-    current=(kc_catalog_report(mapping,targets,eligible,initial,kc_per_target)
-             if policy_mode=="kc_catalog" else report)
+    catalog=kc_catalog_report(mapping,targets,eligible,initial,kc_per_target)
+    current=(catalog if policy_mode=="kc_catalog" else report)
     used=set()
     history=[]
     events=[]
@@ -82,6 +82,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     epoch_feedback=[]
     generations=0
     attempted=0
+    fallback_steps=0
     for step in range(budget):
         remaining={str(item["question_id"]) for row in current["resource_plan"]["candidates"]
                    for item in row["resources"]} & (eligible-used)
@@ -117,8 +118,18 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         # Previously executed epoch actions are allowed ONLY as locked prefix.
         # Re-evaluate with the current epoch's candidate set below.
         if len(proposal["steps"])<=len(epoch_actions):
-            break
-        action=proposal["steps"][-1]
+            # Preserve a fixed-length budget without silently ending an arm at
+            # eight steps. The fallback is shared by all arms and disclosed.
+            catalog_proposal=plan(catalog,[],budget=1,mode="kc_only",
+                                  allowed_questions=eligible-used)
+            if not catalog_proposal["steps"]:
+                raise RuntimeError("Insufficient eligible catalog questions for fixed budget")
+            action=catalog_proposal["steps"][0]
+            is_fallback=True
+            fallback_steps+=1
+        else:
+            action=proposal["steps"][-1]
+            is_fallback=False
         q=action["question_id"]
         if q in used:
             raise ValueError("Repeated action "+q)
@@ -128,10 +139,12 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         state=adapter.advance(state,q,response)
         _,after=snapshot(adapter,state)
         used.add(q)
-        epoch_actions.append(q)
-        epoch_feedback.append({k:float(after[k]) for k in targets})
+        if not is_fallback:
+            epoch_actions.append(q)
+            epoch_feedback.append({k:float(after[k]) for k in targets})
         history.append({"step":step+1,"question_id":q,"task_id":action["task_id"],
-                        "generation":generations,"predicted_probability":prob,
+                        "generation":generations,"catalog_fallback":is_fallback,
+                        "predicted_probability":prob,
                         "simulated_response":response,
                         "target_state_after":epoch_feedback[-1]})
     _,final=snapshot(adapter,state)
@@ -141,6 +154,7 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
             "task_id":str(task.task_id),"evaluation_targets":targets,
             "initial_ep":ep(initial),"final_ep":ep(final),
             "delta_ep":ep(final)-ep(initial),"steps_executed":len(history),
+            "fixed_budget":budget,"catalog_fallback_steps":fallback_steps,
             "feedback_rule":feedback_rule,"seed":seed,"trigger":trigger,
             "policy_mode":policy_mode,"candidate_source":current.get("candidate_source","agent_task_evidence"),
             "focus_threshold":focus_threshold,"attempted_regenerations":attempted,
