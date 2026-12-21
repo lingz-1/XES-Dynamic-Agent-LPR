@@ -485,20 +485,26 @@ def main():
     adapter=load_qdkt(a.lpr_root,a.kt_root,a.device)
     from src.environment.task_loader import load_tasks
     tasks=load_tasks(a.kt_root,a.lpr_root/"artifacts/tasks/v2_qdkt_window","lpr_valid")
-    seen=set(); selected=[]; skipped={"undiagnosable":0,"below_min_unmastered":0}
+    seen=set(); selected=[]; failures=[]; skipped={"undiagnosable":0,"below_min_unmastered":0}
+    summary=a.out.parent/"discovery_selection.json"
+    def save_progress():
+        summary.parent.mkdir(parents=True,exist_ok=True)
+        summary.write_text(json.dumps({"selected":selected,"failures":failures,
+            "requested":a.students,"skipped":skipped,"threshold":.5,
+            "split":"lpr_valid"},ensure_ascii=False,indent=2),encoding="utf-8")
     for t in tasks:
         if t.student_id in seen: continue
+        if a.task_id and str(t.task_id)!=a.task_id: continue
         full=tuple(dict.fromkeys("KC:"+str(k) for k in t.targets))
-        # Legacy frozen tasks omit per-event KC lists.
-        history_kcs = getattr(t, "concepts", None)
+        history_kcs=getattr(t,"concepts",None)
         if history_kcs is None:
-            missing = [q for q in t.questions if str(q) not in mapping]
+            missing=[q for q in t.questions if str(q) not in mapping]
             if missing:
                 raise ValueError(f"History questions missing KC mapping: {missing[:5]}")
-            history_kcs = [mapping[str(q)] for q in t.questions]
-        prefix = tuple(
-            Interaction("Q:" + str(q), tuple("KC:" + str(k) for k in ks), bool(y), i)
-            for i, (q, ks, y) in enumerate(zip(t.questions, history_kcs, t.responses))
+            history_kcs=[mapping[str(q)] for q in t.questions]
+        prefix=tuple(
+            Interaction("Q:"+str(q),tuple("KC:"+str(k) for k in ks),bool(y),i)
+            for i,(q,ks,y) in enumerate(zip(t.questions,history_kcs,t.responses))
         )
         _,state=snapshot(adapter,initialize(adapter,prefix,len(prefix)))
         values={k:state.get(k) for k in full}
@@ -509,16 +515,41 @@ def main():
         if len(unmet)<a.min_unmastered:
             skipped["below_min_unmastered"]+=1
             continue
-        if a.task_id and str(t.task_id)!=a.task_id:
-            continue
         output=a.out if a.task_id else a.out.parent/(a.out.stem+"_"+str(len(selected)+1)+".json")
-        execute(unmet,full,output,t.task_id,{k:float(v) for k,v in values.items()})
-        selected.append({"task_id":t.task_id,"unmet":unmet,"focus_groups":partition_focus_targets(graph,unmet,a.max_focus_kcs,a.max_subgraphs)[0],"evaluation_targets":full,"output":str(output)})
+        entry={"task_id":str(t.task_id),"student_id":str(t.student_id),
+               "unmet":unmet,
+               "focus_groups":partition_focus_targets(graph,unmet,a.max_focus_kcs,a.max_subgraphs)[0],
+               "evaluation_targets":full,"output":str(output)}
+        if output.exists():
+            try:
+                old=json.loads(output.read_text(encoding="utf-8"))
+                valid=(str(old.get("task_id"))==str(t.task_id)
+                    and bool(old.get("graph",{}).get("tasks"))
+                    and bool(old.get("resource_plan",{}).get("unique_questions")))
+            except (ValueError,KeyError,TypeError,OSError):
+                valid=False
+            if valid:
+                print("RESUME existing valid graph:",output,flush=True)
+                selected.append(entry)
+                seen.add(t.student_id)
+                save_progress()
+                if len(selected)>=a.students: break
+                continue
+        try:
+            execute(unmet,full,output,t.task_id,{k:float(v) for k,v in values.items()})
+        except Exception as exc:
+            failures.append({**entry,"error":str(exc)})
+            print("FAILED discovery:",t.task_id,str(exc),flush=True)
+            save_progress()
+            if a.task_id: raise
+            # Do not silently overwrite an incomplete report or shift numbered
+            # slots to another student: stop and allow diagnosis/retry.
+            raise RuntimeError(f"Discovery failed for {t.task_id}; saved progress to {summary}") from exc
+        selected.append(entry)
         seen.add(t.student_id)
+        save_progress()
         if len(selected)>=a.students: break
-    summary=a.out.parent/"discovery_selection.json"
-    summary.parent.mkdir(parents=True,exist_ok=True)
-    summary.write_text(json.dumps({"selected":selected,"requested":a.students,"skipped":skipped,"threshold":.5,"split":"lpr_valid"},ensure_ascii=False,indent=2),encoding="utf-8")
+    save_progress()
     if a.task_id and not selected:
         raise RuntimeError(f"Task {a.task_id} not selected; check locked split, min-unmastered, and student filtering")
     print("Selected",len(selected),"tasks;",summary)
