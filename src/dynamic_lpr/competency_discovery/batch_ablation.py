@@ -41,9 +41,9 @@ def main():
     expanded=[]
     for pattern in a.reports:
         expanded.extend(Path(p) for p in sorted(glob.glob(str(pattern))))
-    reports=[p for p in dict.fromkeys(expanded) if p.is_file() and p.stem.rsplit("_",1)[-1].isdigit()]
+    reports=[p for p in dict.fromkeys(expanded) if p.is_file()]
     if not reports:
-        p.error("No numbered student reports found (expected graph_1.json, graph_2.json, ...)")
+        p.error("No existing JSON report files found for --reports")
     total=len(reports)*len(a.seeds)*len(a.arms)
     done=len(completed)
     succeeded=len(completed)
@@ -64,6 +64,9 @@ def main():
             continue
         for seed in a.seeds:
             for arm in a.arms:
+                if arm!="kc_catalog" and (not data.get("graph",{}).get("tasks") or not data.get("resource_plan",{}).get("candidates")):
+                    print("SKIP Agent arm without usable task graph:",report,arm,flush=True)
+                    continue
                 if (str(report),arm,seed) in completed:
                     continue
                 output=a.out_dir/(report.stem+"_"+arm+"_seed"+str(seed)+".json")
@@ -84,6 +87,7 @@ def main():
                     rows.append({"report":str(report),"arm":arm,"seed":seed,
                                  "error":proc.stderr[-3000:] or proc.stdout[-3000:]})
                     print("FAILED",proc.stderr[-500:],flush=True)
+                    summary_path.write_text(json.dumps(rows,ensure_ascii=False,indent=2),encoding="utf-8")
                     continue
                 succeeded+=1
                 progress(report.stem,arm,seed)
