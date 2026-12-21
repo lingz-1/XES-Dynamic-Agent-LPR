@@ -1,0 +1,72 @@
+"""Run matched fixed-budget qDKT ablations over generated locked student reports.
+
+Example:
+python -m dynamic_lpr.competency_discovery.batch_ablation --reports artifacts/competency_discovery/graph_*.json --processed ../processed --kt-root ../kt-experiment --lpr-root ../XES-LPR-reproduce --budget 20 --seeds 42 43 44
+"""
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ARMS={
+    "kc_catalog":["--policy-mode","kc_catalog","--max-regenerations","0"],
+    "static_task":["--max-regenerations","0"],
+    "periodic":["--trigger","periodic","--max-regenerations","2"],
+    "exhaustion":["--trigger","exhaustion","--max-regenerations","2"],
+    "hybrid":["--trigger","hybrid","--max-regenerations","2"],
+}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--reports",type=Path,nargs="+",required=True)
+    p.add_argument("--processed",type=Path,required=True)
+    p.add_argument("--kt-root",type=Path,required=True)
+    p.add_argument("--lpr-root",type=Path,required=True)
+    p.add_argument("--budget",type=int,default=20)
+    p.add_argument("--seeds",type=int,nargs="+",default=[42,43,44])
+    p.add_argument("--arms",nargs="+",choices=tuple(ARMS),default=list(ARMS))
+    p.add_argument("--out-dir",type=Path,default=Path("artifacts/competency_discovery/batch20"))
+    p.add_argument("--device",default="cuda")
+    p.add_argument("--replan-every",type=int,default=2)
+    p.add_argument("--max-calls",type=int,default=12)
+    a=p.parse_args()
+    a.out_dir.mkdir(parents=True,exist_ok=True)
+    rows=[]
+    for report in a.reports:
+        data=json.loads(report.read_text(encoding="utf-8"))
+        if not data.get("task_id") or not data.get("evaluation_targets"):
+            print("SKIP report without locked task:",report,flush=True)
+            continue
+        for seed in a.seeds:
+            for arm in a.arms:
+                output=a.out_dir/(report.stem+"_"+arm+"_seed"+str(seed)+".json")
+                command=[sys.executable,"-m","dynamic_lpr.competency_discovery.regenerate_rollout",
+                         "--report",str(report),"--processed",str(a.processed),
+                         "--kt-root",str(a.kt_root),"--lpr-root",str(a.lpr_root),
+                         "--device",a.device,"--budget",str(a.budget),
+                         "--feedback-rule","bernoulli","--seed",str(seed),
+                         "--replan-every",str(a.replan_every),
+                         "--max-calls",str(a.max_calls),"--out",str(output)]+ARMS[arm]
+                print("RUN",report.name,seed,arm,flush=True)
+                proc=subprocess.run(command,text=True,capture_output=True)
+                if proc.returncode:
+                    rows.append({"report":str(report),"arm":arm,"seed":seed,
+                                 "error":proc.stderr[-3000:] or proc.stdout[-3000:]})
+                    print("FAILED",proc.stderr[-500:],flush=True)
+                    continue
+                result=json.loads(output.read_text(encoding="utf-8"))
+                rows.append({"report":str(report),"task_id":result["task_id"],
+                             "arm":arm,"seed":seed,"steps":result["steps_executed"],
+                             "initial_ep":result["initial_ep"],"final_ep":result["final_ep"],
+                             "mean_probability":result["final_target_mean_probability"],
+                             "fallback_steps":result["catalog_fallback_steps"],
+                             "accepted_regenerations":result["accepted_regenerations"],
+                             "output":str(output)})
+                if result["steps_executed"]!=a.budget:
+                    raise RuntimeError("Fixed budget violated: "+str(output))
+        (a.out_dir/"summary.json").write_text(json.dumps(rows,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("Completed",sum("error" not in r for r in rows),"of",len(rows),"runs. Summary:",a.out_dir/"summary.json")
+
+if __name__=="__main__":
+    main()
