@@ -1,4 +1,4 @@
-"""Run matched fixed-budget qDKT ablations over generated locked student reports.
+"""Run matched maximum-budget qDKT ablations over generated locked student reports.
 
 Example:
 python -m dynamic_lpr.competency_discovery.batch_ablation --reports artifacts/competency_discovery/graph_*.json --processed ../processed --kt-root ../kt-experiment --lpr-root ../XES-LPR-reproduce --budget 20 --seeds 42 43 44
@@ -65,13 +65,14 @@ def main():
                 result=json.loads(output.read_text(encoding="utf-8"))
                 rows.append({"report":str(report),"task_id":result["task_id"],
                              "arm":arm,"seed":seed,"steps":result["steps_executed"],
+                             "stop_reason":result["stop_reason"],"max_budget":a.budget,
                              "initial_ep":result["initial_ep"],"final_ep":result["final_ep"],
                              "mean_probability":result["final_target_mean_probability"],
                              "fallback_steps":result["catalog_fallback_steps"],
                              "accepted_regenerations":result["accepted_regenerations"],
                              "output":str(output)})
-                if result["steps_executed"]!=a.budget:
-                    raise RuntimeError("Fixed budget violated: "+str(output))
+                if result["steps_executed"]>a.budget:
+                    raise RuntimeError("Maximum budget violated: "+str(output))
         (a.out_dir/"summary.json").write_text(json.dumps(rows,ensure_ascii=False,indent=2),encoding="utf-8")
     print("Completed",sum("error" not in r for r in rows),"of",len(rows),"runs. Summary:",a.out_dir/"summary.json")
 
