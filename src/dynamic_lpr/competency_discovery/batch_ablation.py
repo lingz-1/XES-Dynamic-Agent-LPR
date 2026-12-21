@@ -34,7 +34,10 @@ def main():
     p.add_argument("--max-calls",type=int,default=12)
     a=p.parse_args()
     a.out_dir.mkdir(parents=True,exist_ok=True)
-    rows=[]
+    summary_path=a.out_dir/"summary.json"
+    rows=json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else []
+    rows=[row for row in rows if not row.get("error") and row.get("output") and Path(row["output"]).exists()]
+    completed={(row["report"],row["arm"],row["seed"]) for row in rows}
     expanded=[]
     for pattern in a.reports:
         expanded.extend(Path(p) for p in sorted(glob.glob(str(pattern))))
@@ -42,8 +45,8 @@ def main():
     if not reports:
         p.error("No numbered student reports found (expected graph_1.json, graph_2.json, ...)")
     total=len(reports)*len(a.seeds)*len(a.arms)
-    done=0
-    succeeded=0
+    done=len(completed)
+    succeeded=len(completed)
     failed=0
     started=time.monotonic()
     def progress(current,arm,seed):
@@ -61,6 +64,8 @@ def main():
             continue
         for seed in a.seeds:
             for arm in a.arms:
+                if (str(report),arm,seed) in completed:
+                    continue
                 output=a.out_dir/(report.stem+"_"+arm+"_seed"+str(seed)+".json")
                 command=[sys.executable,"-m","dynamic_lpr.competency_discovery.regenerate_rollout",
                          "--report",str(report),"--processed",str(a.processed),
@@ -93,8 +98,8 @@ def main():
                              "output":str(output)})
                 if result["steps_executed"]>a.budget:
                     raise RuntimeError("Maximum budget violated: "+str(output))
-        (a.out_dir/"summary.json").write_text(json.dumps(rows,ensure_ascii=False,indent=2),encoding="utf-8")
-    print("Completed",sum("error" not in r for r in rows),"of",len(rows),"runs. Summary:",a.out_dir/"summary.json")
+                summary_path.write_text(json.dumps(rows,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("Completed",sum("error" not in r for r in rows),"of",total,"runs. Summary:",summary_path)
 
 if __name__=="__main__":
     main()
