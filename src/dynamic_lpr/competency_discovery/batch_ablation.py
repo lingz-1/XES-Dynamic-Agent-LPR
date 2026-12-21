@@ -8,6 +8,7 @@ import glob
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ARMS={
@@ -40,6 +41,19 @@ def main():
     reports=[p for p in dict.fromkeys(expanded) if p.is_file() and p.stem.rsplit("_",1)[-1].isdigit()]
     if not reports:
         p.error("No numbered student reports found (expected graph_1.json, graph_2.json, ...)")
+    total=len(reports)*len(a.seeds)*len(a.arms)
+    done=0
+    succeeded=0
+    failed=0
+    started=time.monotonic()
+    def progress(current,arm,seed):
+        elapsed=time.monotonic()-started
+        width=24
+        filled=int(width*done/total) if total else width
+        bar="#"*filled+"-"*(width-filled)
+        print(f"[{bar}] {done}/{total} ({done/total:.1%}) "
+              f"ok={succeeded} failed={failed} elapsed={elapsed:.0f}s "
+              f"student={current} arm={arm} seed={seed}",flush=True)
     for report in reports:
         data=json.loads(report.read_text(encoding="utf-8"))
         if not data.get("task_id") or not data.get("evaluation_targets"):
@@ -56,12 +70,18 @@ def main():
                          "--replan-every",str(a.replan_every),
                          "--max-calls",str(a.max_calls),"--out",str(output)]+ARMS[arm]
                 print("RUN",report.name,seed,arm,flush=True)
+                progress(report.stem,arm,seed)
                 proc=subprocess.run(command,text=True,capture_output=True)
+                done+=1
                 if proc.returncode:
+                    failed+=1
+                    progress(report.stem,arm,seed)
                     rows.append({"report":str(report),"arm":arm,"seed":seed,
                                  "error":proc.stderr[-3000:] or proc.stdout[-3000:]})
                     print("FAILED",proc.stderr[-500:],flush=True)
                     continue
+                succeeded+=1
+                progress(report.stem,arm,seed)
                 result=json.loads(output.read_text(encoding="utf-8"))
                 rows.append({"report":str(report),"task_id":result["task_id"],
                              "arm":arm,"seed":seed,"steps":result["steps_executed"],
