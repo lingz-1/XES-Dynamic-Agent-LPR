@@ -75,6 +75,11 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
     eligible={str(q) for q in adapter.eligible}&{str(q) for q in adapter.mapping}
     catalog=kc_catalog_report(mapping,targets,eligible,initial,kc_per_target)
     current=(catalog if policy_mode=="kc_catalog" else report)
+    if "resource_plan" not in current:
+        graph_data=current.get("graph")
+        if not isinstance(graph_data,dict) or "tasks" not in graph_data:
+            raise ValueError("Report lacks resource_plan and graph.tasks; regenerate a complete report")
+        current={**current,"resource_plan":build_task_resource_plan(graph_data,mapping,initial)}
     used=set()
     history=[]
     events=[]
@@ -90,6 +95,8 @@ def rollout(report,adapter,task,kc_graph,mapping,items,policy,
         if all(float(now_state[k])>=0.5 for k in targets):
             stop_reason="all_targets_mastered"
             break
+        if "resource_plan" not in current:
+            raise ValueError(f"Missing resource_plan at step {step+1} for task {task.task_id}")
         remaining={str(item["question_id"]) for row in current["resource_plan"]["candidates"]
                    for item in row["resources"]} & (eligible-used)
         periodic=step>0 and step%replan_every==0
